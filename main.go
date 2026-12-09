@@ -32,7 +32,7 @@ import (
 
 //go:embed index.html
 var page []byte
-var buildVersion = "1.2.13"
+var buildVersion = "1.2.14"
 var nativeLauncherB64 string // populated only by the signed release build
 var home, base, library, legacyLibrary string
 var httpClient = &http.Client{Timeout: 10 * time.Minute}
@@ -653,7 +653,11 @@ func storeProgress(path string, p Progress, action string, on bool) (Progress,er
 		return Progress{},e
 	}
 	defer u()
-	m := progressMap()
+	m := map[string]Progress{}
+	if e := read("progress.json",&m); e != nil && !os.IsNotExist(e) {
+		return Progress{},fmt.Errorf("Не удалось прочитать историю просмотра: %w",e)
+	}
+	if m == nil { m = map[string]Progress{} }
 	old := m[path]
 	switch action {
 	case "progress-mark":
@@ -665,10 +669,15 @@ func storeProgress(path string, p Progress, action string, on bool) (Progress,er
 		if old.Done { p.Done = true }
 		if p.Duration <= 0 { p.Duration = old.Duration }
 	}
-	if action != "progress-mark" && p.Duration > 0 && p.Position >= p.Duration*0.95 {
+	if action == "progress" && p.Duration > 0 && p.Position >= p.Duration*0.95 {
 		p.Done = true
 	}
 	if p.Duration > 0 && p.Position > p.Duration { p.Position = p.Duration }
+	if action == "progress-playback" && p.Position == 0 && old.Position > 0 && !on {
+		// Metadata resets must not erase a valid checkpoint. A deliberate
+		// seek to zero is distinguished by the explicit On flag.
+		p.Position = old.Position
+	}
 	p.Updated = time.Now().Unix()
 	m[path] = p
 	return p,write("progress.json", m)
@@ -689,9 +698,12 @@ func movies() []Media {
 	out := []Media{}
 	if checkDirectoryRoot(library) != nil { return out }
 	filepath.WalkDir(library, func(p string, d os.DirEntry, e error) error {
-		if e != nil || d.IsDir() || d.Type()&os.ModeSymlink != 0 || !video[strings.ToLower(filepath.Ext(p))] {
+		if e != nil { return nil }
+		if d.IsDir() {
+			if p != library && strings.HasPrefix(d.Name(),".") { return filepath.SkipDir }
 			return nil
 		}
+		if d.Type()&os.ModeSymlink != 0 || !d.Type().IsRegular() || !video[strings.ToLower(filepath.Ext(p))] { return nil }
 		rel, _ := filepath.Rel(library, p)
 		if strings.HasPrefix(d.Name(), ".familyhub-") {
 			return nil
@@ -714,6 +726,22 @@ func movies() []Media {
 		return nil
 	})
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out
+}
+// Read the actual on-disk folder tree, including empty folders. Never follow links.
+func libraryFolders() []string {
+	out := []string{}
+	if checkDirectoryRoot(library) != nil { return out }
+	_ = filepath.WalkDir(library,func(p string,d os.DirEntry,e error) error {
+		if e != nil { return nil }
+		if p == library { return nil }
+		if !d.IsDir() { return nil }
+		if strings.HasPrefix(d.Name(),".") { return filepath.SkipDir }
+		rel,e := filepath.Rel(library,p)
+		if e == nil { out = append(out,filepath.ToSlash(rel)) }
+		return nil
+	})
+	sort.Strings(out)
 	return out
 }
 func open(args ...string) error {
@@ -913,13 +941,26 @@ func serve() (string, func(), error) {
 		if route == "api/state" && r.Method == "GET" {
 			s := config()
 			s.Token = ""
-			jsonOut(w, map[string]any{"settings": s, "connected": fileExists(conf()), "status": statusNow(), "movies": movies(), "free": space(), "iina": iinaBundle() != "", "rustdesk": appInstalled("RustDesk"), "telegram": appInstalled("Telegram") || appInstalled("Telegram Desktop"), "agent": fileExists(agentPath()), "updateStatus": updateStatusText(), "updateFast": fastUpdateMode()})
+			jsonOut(w, map[string]any{"settings": s, "connected": fileExists(conf()), "status": statusNow(), "movies": movies(), "folders": libraryFolders(), "free": space(), "iina": iinaBundle() != "", "rustdesk": appInstalled("RustDesk"), "telegram": appInstalled("Telegram") || appInstalled("Telegram Desktop"), "agent": fileExists(agentPath()), "updateStatus": updateStatusText(), "updateFast": fastUpdateMode()})
 			return
 		}
 		if route == "api/desktop" && r.Method == "GET" {
 			apps, e := desktopApps()
 			if e != nil { jsonOut(w, map[string]any{"ok":false,"message":e.Error()}); return }
 			jsonOut(w, map[string]any{"ok":true,"apps":apps})
+			return
+		}
+		if route == "api/progress" && r.Method == "GET" {
+			rel := r.URL.Query().Get("path")
+			p,e := safePath(rel)
+			if e != nil || !fileExists(p) || !video[strings.ToLower(filepath.Ext(p))] {
+				result(w,errors.New("Фильм не найден")); return
+			}
+			m := map[string]Progress{}
+			if e = read("progress.json",&m); e != nil && !os.IsNotExist(e) {
+				result(w,errors.New("Не удалось прочитать историю просмотра")); return
+			}
+			jsonOut(w,map[string]any{"ok":true,"progress":m[rel]})
 			return
 		}
 		if route == "thumbnail" && r.Method == "GET" {
