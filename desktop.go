@@ -50,8 +50,12 @@ func desktopApps() ([]DesktopApp,error) {
 }
 
 func desktopControl(kind string, on bool) error {
-	if kind != "safari" && kind != "telegram" { return errors.New("Неизвестная программа") }
-	if !on { _,e := desktopHelper("quit",kind); return e }
+	if kind != "safari" && kind != "telegram" && kind != "youtube" { return errors.New("Неизвестная программа") }
+	if !on {
+		if kind=="youtube" {kind="safari"}
+		_,e := desktopHelper("quit",kind); return e
+	}
+	if kind == "youtube" { return open("-a","Safari","https://www.youtube.com/") }
 	if kind == "safari" { return open("-a","Safari","https://www.google.com/") }
 	if appInstalled("Telegram") { return open("-a","Telegram") }
 	if appInstalled("Telegram Desktop") { return open("-a","Telegram Desktop") }
