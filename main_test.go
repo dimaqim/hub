@@ -320,3 +320,41 @@ func TestProgressCorruptionDoesNotEraseHistory(t *testing.T) {
 	b,e:=os.ReadFile(path)
 	if e!=nil||string(b)!="broken json"{t.Fatal(string(b),e)}
 }
+
+func TestNewSeasonDownloadsDespiteLegacyConflict(t *testing.T) {
+	t.Setenv("FH_TEST_HOME",t.TempDir())
+	initPaths()
+	if e:=os.MkdirAll(filepath.Dir(rclone()),0700);e!=nil{t.Fatal(e)}
+	if e:=os.WriteFile(conf(),[]byte("mock"),0600);e!=nil{t.Fatal(e)}
+	// Simulate an unresolved legacy-library conflict, then add a second season.
+	if e:=os.MkdirAll(legacyLibrary,0700);e!=nil{t.Fatal(e)}
+	if e:=os.WriteFile(filepath.Join(legacyLibrary,"Old.mp4"),[]byte("old"),0600);e!=nil{t.Fatal(e)}
+	if e:=os.MkdirAll(filepath.Join(library,"Old"),0700);e!=nil{t.Fatal(e)}
+	if e:=os.WriteFile(filepath.Join(library,"Old","Old.mp4"),[]byte("local"),0600);e!=nil{t.Fatal(e)}
+	script:=`#!/bin/sh
+shift 2
+case "$1" in
+lsjson) printf '%s' '[{"Path":"Series/Season 2/Episode 01.mp4","ID":"new-season","Size":3,"Hashes":{"MD5":"900150983cd24fb0d6963f7d28e17f72"}}]' ;;
+copyto) printf 'abc' > "$3" ;;
+*) exit 1 ;;
+esac
+`
+	if e:=os.WriteFile(rclone(),[]byte(script),0700);e!=nil{t.Fatal(e)}
+	if e:=worker();e!=nil{t.Fatal(e)}
+	b,e:=os.ReadFile(filepath.Join(library,"Series","Season 2","Episode 01.mp4"))
+	if e!=nil||string(b)!="abc"{t.Fatal(e,string(b))}
+	s:=statusNow()
+	if s.State!="idle"||s.Current!=1||s.Total!=1||!strings.Contains(s.Message,"Скачано: 1"){t.Fatal(s)}
+	b,e=os.ReadFile(filepath.Join(legacyLibrary,"Old.mp4"))
+	if e!=nil||string(b)!="old"{t.Fatal("old movie must survive",e)}
+}
+func TestDriveFailureDiagnostics(t *testing.T) {
+	for _,c:=range []struct{input,want string}{
+		{"invalid_grant","повторная авторизация"},
+		{"403 Forbidden","доступ"},
+		{"rate_limit_exceeded","квота"},
+		{"connection timeout","интернету"},
+	}{
+		if got:=driveFailure("Загрузка",c.input).Error();!strings.Contains(got,c.want){t.Fatal(got)}
+	}
+}
