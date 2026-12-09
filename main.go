@@ -32,7 +32,7 @@ import (
 
 //go:embed index.html
 var page []byte
-var buildVersion = "1.2.10"
+var buildVersion = "1.2.11"
 var nativeLauncherB64 string // populated only by the signed release build
 var home, base, library, legacyLibrary string
 var httpClient = &http.Client{Timeout: 10 * time.Minute}
@@ -705,24 +705,41 @@ func open(args ...string) error {
 	go c.Wait()
 	return nil
 }
-func playerCLI() string {
+func iinaBundle() string {
 	for _, root := range []string{"/Applications", filepath.Join(home, "Applications")} {
-		p := filepath.Join(root, "IINA.app", "Contents", "MacOS", "iina-cli")
-		if fileExists(p) {
-			return p
-		}
+		p := filepath.Join(root, "IINA.app")
+		if fileExists(filepath.Join(p,"Contents","MacOS","IINA")) { return p }
 	}
 	return ""
+}
+func playerCLI() string {
+	bundle := iinaBundle()
+	if bundle == "" { return "" }
+	p := filepath.Join(bundle, "Contents", "MacOS", "iina-cli")
+	if fileExists(p) { return p }
+	return ""
+}
+func iinaArgs(p, sock string, pr Progress) []string {
+	args := []string{"--no-stdin", "--mpv-input-ipc-server="+sock, "--mpv-save-position-on-quit=yes"}
+	if pr.Position > 0 && !pr.Done {
+		args = append(args, fmt.Sprintf("--mpv-start=%.3f",pr.Position))
+	}
+	return append(args,p)
 }
 func playExternal(rel string) error {
 	p, e := safePath(rel)
 	if e != nil || !fileExists(p) || !video[strings.ToLower(filepath.Ext(p))] {
 		return errors.New("Фильм не найден")
 	}
-	cli := playerCLI()
-	if cli == "" {
+	bundle := iinaBundle()
+	if bundle == "" {
 		return errors.New("Для MKV и других форматов установите IINA в настройках")
 	}
+	cli := playerCLI()
+	if cli == "" { return open("-a",bundle,p) }
+	externalRelease,e := lock("external-playback",true)
+	if e != nil { return errors.New("IINA уже воспроизводит фильм") }
+	defer externalRelease()
 	dir, e := os.MkdirTemp("", "fhp-")
 	if e != nil {
 		return e
@@ -730,17 +747,20 @@ func playExternal(rel string) error {
 	defer os.RemoveAll(dir)
 	sock := filepath.Join(dir, "p.sock")
 	pr := progressMap()[rel]
-	args := []string{p, "--", "--input-ipc-server=" + sock, "--save-position-on-quit=yes"}
-	if pr.Position > 0 && !pr.Done {
-		args = append(args, fmt.Sprintf("--start=%.3f", pr.Position))
-	}
-	c := exec.Command(cli, args...)
+	args := iinaArgs(p,sock,pr)
+	c := exec.Command(cli,args...)
 	if e = c.Start(); e != nil {
-		return e
+		return open("-a",bundle,p)
 	}
-	go c.Wait()
+	exit := make(chan error,1)
+	go func(){ exit <- c.Wait() }()
 	var conn net.Conn
 	for i := 0; i < 60; i++ {
+		select {
+		case cliErr := <-exit:
+			if cliErr != nil { return open("-a",bundle,p) }
+		default:
+		}
 		conn, e = net.DialTimeout("unix", sock, 300*time.Millisecond)
 		if e == nil {
 			break
@@ -874,7 +894,7 @@ func serve() (string, func(), error) {
 		if route == "api/state" && r.Method == "GET" {
 			s := config()
 			s.Token = ""
-			jsonOut(w, map[string]any{"settings": s, "connected": fileExists(conf()), "status": statusNow(), "movies": movies(), "free": space(), "iina": playerCLI() != "", "rustdesk": appInstalled("RustDesk"), "telegram": appInstalled("Telegram") || appInstalled("Telegram Desktop"), "agent": fileExists(agentPath()), "updateStatus": updateStatusText(), "updateFast": fastUpdateMode()})
+			jsonOut(w, map[string]any{"settings": s, "connected": fileExists(conf()), "status": statusNow(), "movies": movies(), "free": space(), "iina": iinaBundle() != "", "rustdesk": appInstalled("RustDesk"), "telegram": appInstalled("Telegram") || appInstalled("Telegram Desktop"), "agent": fileExists(agentPath()), "updateStatus": updateStatusText(), "updateFast": fastUpdateMode()})
 			return
 		}
 		if route == "api/desktop" && r.Method == "GET" {
@@ -1083,7 +1103,7 @@ func serve() (string, func(), error) {
 			}
 			result(w, saveProgress(data.Path, data.Progress))
 		case "external":
-			if playerCLI() == "" {
+			if iinaBundle() == "" {
 				result(w, errors.New("Сначала установите IINA"))
 				return
 			}
@@ -1093,10 +1113,10 @@ func serve() (string, func(), error) {
 				return
 			}
 			result(w, launchDetached("play", data.Path))
-		case "trash", "trash-many":
+		case "trash", "trash-many", "trash-folder":
 			if !data.On { result(w,errors.New("Подтвердите перемещение в корзину")); return }
 			paths := data.Paths
-			if data.Action == "trash" { paths = []string{data.Path} }
+			if data.Action == "trash" || data.Action == "trash-folder" { paths = []string{data.Path} }
 			if len(paths) == 0 || len(paths) > 200 { result(w,errors.New("Выберите от 1 до 200 фильмов")); return }
 			workerRelease,e := lock("worker",true)
 			if e != nil { result(w,errors.New("Дождитесь окончания загрузки")); return }
@@ -1104,6 +1124,13 @@ func serve() (string, func(), error) {
 			playRelease,e := lock("playback",true)
 			if e != nil { result(w,errors.New("Закройте видеоплеер")); return }
 			defer playRelease()
+			externalRelease,e := lock("external-playback",true)
+			if e != nil { result(w,errors.New("Закройте IINA")); return }
+			defer externalRelease()
+			if data.Action == "trash-folder" {
+				result(w,trashMediaFolder(data.Path))
+				return
+			}
 			seen := map[string]bool{}
 			for _,p := range paths {
 				if seen[p] { continue }
