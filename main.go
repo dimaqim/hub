@@ -32,7 +32,7 @@ import (
 
 //go:embed index.html
 var page []byte
-var buildVersion = "1.2.9"
+var buildVersion = "1.2.10"
 var nativeLauncherB64 string // populated only by the signed release build
 var home, base, library, legacyLibrary string
 var httpClient = &http.Client{Timeout: 10 * time.Minute}
@@ -1039,6 +1039,8 @@ func serve() (string, func(), error) {
 			result(w, nil)
 		case "browser":
 			result(w, open("-a","Safari"))
+		case "youtube":
+			result(w, open("-a","Safari","https://www.youtube.com/"))
 		case "app-control":
 			result(w, desktopControl(data.Path,data.On))
 		case "close-apps":
