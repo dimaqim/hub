@@ -52,7 +52,7 @@ func desktopApps() ([]DesktopApp,error) {
 func desktopControl(kind string, on bool) error {
 	if kind != "safari" && kind != "telegram" { return errors.New("Неизвестная программа") }
 	if !on { _,e := desktopHelper("quit",kind); return e }
-	if kind == "safari" { return open("-a","Safari") }
+	if kind == "safari" { return open("-a","Safari","https://www.google.com/") }
 	if appInstalled("Telegram") { return open("-a","Telegram") }
 	if appInstalled("Telegram Desktop") { return open("-a","Telegram Desktop") }
 	return errors.New("Установите приложение Telegram")
