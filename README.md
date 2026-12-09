@@ -22,3 +22,7 @@ Create a Google Cloud project, enable Google Drive API, configure Google Auth Pl
 The initial bootstrap trusts the public key distributed by the repository owner. A private RSA key is generated on the publisher's Mac and added to the repository's encrypted Actions secret `HUB_SIGNING_KEY`; it must never be committed. A compromised GitHub account or workflow with write access could publish malicious signed code. Keep MFA enabled, restrict write access, review changes and protect the main branch. The signing key is not on the parents' computer. No shell scripts are downloaded or evaluated by the updater.
 
 The `scripts/make-release.sh` helper packages the initial/bootstrap release. `scripts/Setup.command` requires a working Family Hub app installed at its original path. `native/launcher.m` is the reference source for the existing native wrapper, not rebuilt by standard engine releases.
+
+## Native Edit shortcuts
+
+Starting with 1.2.8, the signed release engine embeds an Intel macOS 12-compatible Cocoa launcher built by GitHub Actions. The updater extracts it only from an already verified signed engine, validates its Mach-O architecture, stages and signs the app bundle, and installs it atomically. The new launcher provides the standard AppKit Edit menu. Existing 1.2.7 installations migrate to the pinned 1.2.8 updater; if the 1.2.8 engine was installed by the older updater, the new updater repairs the launcher at the same version on its next check. No command file is run. Native shortcut behavior must be verified on Monterey.
