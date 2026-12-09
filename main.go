@@ -32,7 +32,7 @@ import (
 
 //go:embed index.html
 var page []byte
-var buildVersion = "1.2.5"
+var buildVersion = "1.2.7"
 var home, base, library string
 var httpClient = &http.Client{Timeout: 10 * time.Minute}
 var allowed = map[string]bool{".mp4": true, ".m4v": true, ".mov": true, ".mkv": true, ".avi": true, ".webm": true, ".mpg": true, ".mpeg": true, ".ts": true, ".srt": true, ".ass": true, ".ssa": true, ".vtt": true}
@@ -1130,6 +1130,7 @@ func main() {
 				}
 				defer close()
 				os.WriteFile(args[1], []byte(u), 0600)
+				go ensureQuietUpdater()
 				select {}
 			}
 			return
