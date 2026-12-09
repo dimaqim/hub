@@ -923,6 +923,7 @@ func serve() (string, func(), error) {
 	// The built-in player holds this lock for its whole session. The updater
 	// acquires the same lock before replacing the application.
 	var playbackUnlock func()
+	var playbackMu sync.Mutex
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != host || !strings.HasPrefix(r.URL.Path, prefix) {
 			http.NotFound(w, r)
@@ -1014,6 +1015,15 @@ func serve() (string, func(), error) {
 			jsonOut(w,map[string]any{"ok":true,"progress":saved})
 			return
 		}
+		// Releasing a playback lock must never be blocked by the updater:
+		// that would leave the updater and the cinema waiting on one another.
+		if data.Action == "playback-state" && !data.On {
+			playbackMu.Lock()
+			if playbackUnlock != nil { playbackUnlock(); playbackUnlock = nil }
+			playbackMu.Unlock()
+			result(w,nil)
+			return
+		}
 		// Other actions are excluded while an update is being installed.
 		unlockUpdate, err := lock("update-apply", true)
 		if err != nil {
@@ -1026,6 +1036,8 @@ func serve() (string, func(), error) {
 		}
 		switch data.Action {
 		case "playback-state":
+			playbackMu.Lock()
+			defer playbackMu.Unlock()
 			if data.On && playbackUnlock == nil {
 				playbackUnlock, err = lock("playback", true)
 				if err != nil {
