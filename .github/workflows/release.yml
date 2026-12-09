@@ -1,0 +1,72 @@
+name: Publish Hub release
+on:
+  push:
+    branches: [main]
+    paths: [VERSION]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: hub-stable-release
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Check release version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          v=$(cat VERSION)
+          [[ "$v" =~ ^[0-9]{1,4}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          # The bootstrap script publishes the initial release; do not race it.
+          if [[ "$v" == 1.2.0 ]] || gh release view "v$v" >/dev/null 2>&1; then
+            echo 'publish=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Test
+        run: go test ./...
+      - name: Build Intel macOS
+        if: steps.version.outputs.publish == 'true'
+        env:
+          GOOS: darwin
+          GOARCH: amd64
+          CGO_ENABLED: '0'
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          go build -trimpath -ldflags "-s -w -X main.buildVersion=$VERSION" -o build/familyhub-engine .
+          go build -trimpath -ldflags '-s -w' -o build/hub-updater ./updater
+          file build/*
+      - name: Sign release
+        if: steps.version.outputs.publish == 'true'
+        env:
+          HUB_SIGNING_KEY: ${{ secrets.HUB_SIGNING_KEY }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          test -n "$HUB_SIGNING_KEY"
+          umask 077
+          KEY=$(mktemp)
+          trap 'rm -f "$KEY"' EXIT
+          printf '%s\n' "$HUB_SIGNING_KEY" > "$KEY"
+          bash scripts/make-release.sh "$VERSION" build/familyhub-engine build/hub-updater "$KEY" public.pem "$GITHUB_REPOSITORY" release
+      - name: Publish stable release
+        if: steps.version.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh release create "v$VERSION" release/familyhub-engine release/hub-manifest.json release/hub-manifest.sig release/Hub-Setup.zip --target "$GITHUB_SHA" --title "Hub $VERSION" --generate-notes --latest

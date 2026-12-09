@@ -1,0 +1,10 @@
+/build/
+/release/
+*.key
+*.pem
+!public.pem
+*.log
+.DS_Store
+*.app
+*.dmg
+*.zip

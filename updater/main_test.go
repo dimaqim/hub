@@ -1,0 +1,65 @@
+package main
+
+import (
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestVersion(t *testing.T) {
+	a, e := version("1.10.0")
+	b, _ := version("1.2.9")
+	if e != nil || a <= b {
+		t.Fatal(a, b, e)
+	}
+	for _, s := range []string{"1.2", "v1.2.0", "1.2.0;rm", "1.1000.0"} {
+		if _, e := version(s); e == nil {
+			t.Fatal(s)
+		}
+	}
+}
+func TestSignedManifest(t *testing.T) {
+	k, e := rsa.GenerateKey(rand.Reader, 2048)
+	if e != nil {
+		t.Fatal(e)
+	}
+	p, e := x509.MarshalPKIXPublicKey(&k.PublicKey)
+	if e != nil {
+		t.Fatal(e)
+	}
+	pub := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: p})
+	bin := []byte("test engine")
+	h := sha256.Sum256(bin)
+	m := Manifest{"1.2.0", hex.EncodeToString(h[:]), int64(len(bin))}
+	b, _ := json.Marshal(m)
+	d := sha256.Sum256(b)
+	sig, e := rsa.SignPKCS1v15(rand.Reader, k, crypto.SHA256, d[:])
+	if e != nil {
+		t.Fatal(e)
+	}
+	got, e := verify(pub, b, sig)
+	if e != nil || got != m {
+		t.Fatal(got, e)
+	}
+	b[1] ^= 1
+	if _, e = verify(pub, b, sig); e == nil {
+		t.Fatal("tampering accepted")
+	}
+	path := filepath.Join(t.TempDir(), "engine")
+	os.WriteFile(path, bin, 0600)
+	if e = verifiedFile(path, m); e != nil {
+		t.Fatal(e)
+	}
+	os.WriteFile(path, []byte("bad engine!"), 0600)
+	if e = verifiedFile(path, m); e == nil {
+		t.Fatal("corruption accepted")
+	}
+}

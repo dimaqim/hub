@@ -1,0 +1,119 @@
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestFolderAndPaths(t *testing.T) {
+	t.Setenv("FH_TEST_HOME", t.TempDir())
+	initPaths()
+	id, e := folderID("https://drive.google.com/drive/folders/12345_abcdEF?usp=sharing")
+	if e != nil || id != "12345_abcdEF" {
+		t.Fatal(id, e)
+	}
+	for _, p := range []string{"../outside.mkv", "/etc/passwd", "a/../../b", ".familyhub-part-a"} {
+		if _, e := safePath(p); e == nil {
+			t.Fatalf("accepted %s", p)
+		}
+	}
+	p, e := safePath("Во все тяжкие/Сезон 1/Серия 01.mkv")
+	if e != nil || !strings.HasPrefix(p, library) {
+		t.Fatal(p, e)
+	}
+	os.Symlink("/tmp", filepath.Join(library, "bad"))
+	if _, e := safePath("bad/file.mkv"); e == nil {
+		t.Fatal("symlink accepted")
+	}
+}
+func TestDeliveryLedger(t *testing.T) {
+	f := RemoteFile{Path: "Во все тяжкие/Сезон 1/Серия 01.mkv", ID: "abc", Size: 3, Hashes: map[string]string{"MD5": "900150983cd24fb0d6963f7d28e17f72"}}
+	m := map[string]Delivery{keyOf(f): {Path: f.Path, ID: f.ID, Size: f.Size, Hash: hashOf(f)}}
+	if !already(m, f) {
+		t.Fatal("same file not skipped")
+	}
+	f.ID = "xyz"
+	if !already(m, f) {
+		t.Fatal("same bytes at same path not skipped")
+	}
+	f.Path = "Серия 02.mkv"
+	if already(m, f) {
+		t.Fatal("distinct path suppressed")
+	}
+}
+func TestLocalAPI(t *testing.T) {
+	t.Setenv("FH_TEST_HOME", t.TempDir())
+	initPaths()
+	p := filepath.Join(library, "Фильм.mp4")
+	os.WriteFile(p, []byte("abc"), 0600)
+	u, close, e := serve()
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer close()
+	r, e := http.Get(u + "api/state")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer r.Body.Close()
+	var v struct{ Movies []Media }
+	if e = json.NewDecoder(r.Body).Decode(&v); e != nil || len(v.Movies) != 1 {
+		t.Fatal(e, v)
+	}
+	req, _ := http.NewRequest("POST", u+"api/action", strings.NewReader(`{"action":"progress","path":"Фильм.mp4","progress":{"position":10,"duration":100}}`))
+	req.Header.Set("X-Family-Hub", "1")
+	resp, e := http.DefaultClient.Do(req)
+	if e != nil {
+		t.Fatal(e)
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if progressMap()["Фильм.mp4"].Position != 10 {
+		t.Fatal("progress missing")
+	}
+	req, _ = http.NewRequest("POST", u+"api/action", strings.NewReader(`{"action":"download"}`))
+	resp, e = http.DefaultClient.Do(req)
+	if e != nil || resp.StatusCode != 403 {
+		t.Fatal("unauthorized action accepted")
+	}
+	resp.Body.Close()
+}
+func TestWorkerDelivery(t *testing.T) {
+	t.Setenv("FH_TEST_HOME", t.TempDir())
+	initPaths()
+	os.MkdirAll(filepath.Dir(rclone()), 0700)
+	os.WriteFile(conf(), []byte("mock"), 0600)
+	script := `#!/bin/sh
+shift 2
+case "$1" in
+lsjson) printf '%s' '[{"Path":"Сериалы/Во все тяжкие/Сезон 1/Серия 01.mkv","ID":"a","Size":3,"Hashes":{"MD5":"900150983cd24fb0d6963f7d28e17f72"}}]' ;;
+copyto) printf 'abc' > "$3" ;;
+*) exit 1 ;;
+esac
+`
+	os.WriteFile(rclone(), []byte(script), 0700)
+	if e := worker(); e != nil {
+		t.Fatal(e)
+	}
+	p := filepath.Join(library, "Сериалы", "Во все тяжкие", "Сезон 1", "Серия 01.mkv")
+	b, e := os.ReadFile(p)
+	if e != nil || string(b) != "abc" {
+		t.Fatal(e, string(b))
+	}
+	os.Remove(p)
+	if e := worker(); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = os.Stat(p); !os.IsNotExist(e) {
+		t.Fatal("download repeated after deletion")
+	}
+	var m map[string]Delivery
+	if e = read("deliveries.json", &m); e != nil || len(m) != 1 {
+		t.Fatal(e, m)
+	}
+}
