@@ -159,3 +159,61 @@ func TestFastUpdateRequest(t *testing.T) {
 		t.Fatal("disabled mode still requests updates")
 	}
 }
+
+func TestDriveOAuthValidation(t *testing.T) {
+	id := "123456789-test.apps.googleusercontent.com"
+	secret := "GOCSPX-test_secret"
+	if err := validateDriveOAuth(id, secret); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range [][2]string{{"", secret}, {id, ""}, {"not-google", secret}, {id, "bad\nsecret"}, {id, "bad secret"}} {
+		if validateDriveOAuth(v[0], v[1]) == nil {
+			t.Fatal("invalid credentials accepted")
+		}
+	}
+}
+
+func TestDriveOAuthSetup(t *testing.T) {
+	t.Setenv("FH_TEST_HOME", t.TempDir())
+	initPaths()
+	if err := os.MkdirAll(filepath.Dir(rclone()), 0700); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+conf="$2"
+shift 2
+case "$1" in
+config)
+  case " $* " in
+  *" scope drive.readonly "*" client_id 123456789-test.apps.googleusercontent.com client_secret GOCSPX-test_secret "*) printf '[family]\ntype = drive\n' > "$conf" ;;
+  *) exit 1 ;;
+  esac ;;
+lsjson) test -f "$conf" ;;
+*) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(rclone(), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	s := Settings{Folder: "12345_abcdEF"}
+	if err := setup(s, "123456789-test.apps.googleusercontent.com", "GOCSPX-test_secret"); err != nil {
+		t.Fatal(err)
+	}
+	if config().Folder != s.Folder || !fileExists(conf()) {
+		t.Fatal("remote not configured")
+	}
+	before, err := os.ReadFile(conf())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(rclone(), []byte("#!/bin/sh\necho rate_limit_exceeded >&2\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = setup(s, "123456789-test.apps.googleusercontent.com", "GOCSPX-test_secret"); err == nil || !strings.Contains(err.Error(), "Google ограничил") {
+		t.Fatal("expected rate limit error", err)
+	}
+	after, err := os.ReadFile(conf())
+	if err != nil || string(before) != string(after) {
+		t.Fatal("existing remote overwritten after failed auth")
+	}
+}
