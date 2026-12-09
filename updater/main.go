@@ -29,7 +29,7 @@ const engine = app + "/Contents/MacOS/familyhub-engine"
 const wrapper = app + "/Contents/MacOS/FamilyHub"
 const plist = app + "/Contents/Info.plist"
 const normalCheckInterval = 20 * time.Minute
-const fastCheckInterval = time.Minute
+const fastCheckInterval = 10 * time.Second
 
 func checkInterval(fast bool) time.Duration {
 	if fast {
@@ -233,7 +233,7 @@ func check(repo string, cur int64) error {
 	if e = atomic(filepath.Join(dir, "pending.json"), body, 0600); e != nil {
 		return e
 	}
-	status("Обновление " + m.Version + " загружено. Установится, когда Hub не используется.")
+	status("Обновление " + m.Version + " загружено. Подготовка установки…")
 	return nil
 }
 func pids(pattern string) []int {
@@ -267,7 +267,7 @@ func waitGone(pattern string) bool {
 	}
 	return false
 }
-func closeIdle() (bool, error) {
+func closeIdle(fast bool) (bool, error) {
 	w, g, all := pids(wp), pids(gp), pids(ep)
 	if len(w) == 0 && len(all) == 0 {
 		return false, nil
@@ -275,19 +275,25 @@ func closeIdle() (bool, error) {
 	if len(w) != 1 || len(g) != 1 || len(all) != 1 {
 		return false, errors.New("Hub выполняет задачу")
 	}
-	var idle Idle
-	b, _ := os.ReadFile(filepath.Join(base, "ui-idle.json"))
-	if json.Unmarshal(b, &idle) != nil || idle.Pid != g[0] || idle.Parent != w[0] || time.Now().Unix()-idle.At > 40 || time.Now().Unix()-idle.At < 0 {
-		return false, errors.New("Hub используется")
-	} // Never terminate arbitrary processes; verify exact commands and current PIDs.
-	if !contains(pids(wp), idle.Parent) || !contains(pids(gp), idle.Pid) {
+	// Fast mode is explicitly enabled by the owner: do not wait for a UI idle heartbeat.
+	// Installation already holds worker and playback locks. Verify the GUI process
+	// belongs to this exact launcher before signalling either process.
+	if !fast {
+		var idle Idle
+		b, _ := os.ReadFile(filepath.Join(base, "ui-idle.json"))
+		if json.Unmarshal(b, &idle) != nil || idle.Pid != g[0] || idle.Parent != w[0] || time.Now().Unix()-idle.At > 40 || time.Now().Unix()-idle.At < 0 {
+			return false, errors.New("откройте главный экран; обычный режим ждёт простоя")
+		}
+	}
+	if out("/bin/ps", "-o", "ppid=", "-p", strconv.Itoa(g[0])) != strconv.Itoa(w[0]) ||
+		!contains(pids(wp), w[0]) || !contains(pids(gp), g[0]) {
 		return false, errors.New("процессы изменились")
 	}
-	if e := syscall.Kill(idle.Parent, syscall.SIGTERM); e != nil {
+	if e := syscall.Kill(w[0], syscall.SIGTERM); e != nil {
 		return false, e
 	}
-	if contains(pids(gp), idle.Pid) {
-		syscall.Kill(idle.Pid, syscall.SIGTERM)
+	if contains(pids(gp), g[0]) {
+		_ = syscall.Kill(g[0], syscall.SIGTERM)
 	}
 	if !waitGone(wp) || !waitGone(ep) {
 		return true, errors.New("Hub ещё закрывается")
@@ -343,6 +349,11 @@ func install(m Manifest) (err error) {
 		return errors.New("идёт загрузка фильмов или настройка")
 	}
 	defer worker() // prevent new worker from starting during replacement
+	playback, e := lock(filepath.Join(base, "playback.lock"))
+	if e != nil {
+		return errors.New("открыт встроенный видеоплеер")
+	}
+	defer playback()
 	if len(pids(`^/Applications/Family Hub[.]app/Contents/MacOS/familyhub-engine play( |$)`)) > 0 {
 		return errors.New("идёт просмотр фильма")
 	}
@@ -352,7 +363,7 @@ func install(m Manifest) (err error) {
 	if !strings.Contains(out("/usr/bin/file", filepath.Join(dir, "pending-engine")), "x86_64") {
 		return errors.New("неверная архитектура")
 	}
-	restart, e := closeIdle()
+	restart, e := closeIdle(fastMode())
 	if restart {
 		defer func() { exec.Command("/usr/bin/open", app).Run() }()
 	}
@@ -444,6 +455,10 @@ func install(m Manifest) (err error) {
 	status("Hub " + m.Version + " установлен.")
 	return nil
 }
+func fastMode() bool {
+	return strings.TrimSpace(string(read("fast-check"))) == "1"
+}
+
 func run() error {
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "amd64" {
 		return errors.New("Только Intel macOS")
@@ -514,7 +529,7 @@ func run() error {
 	force := len(read("check-now")) > 0
 	os.Remove(filepath.Join(dir, "check-now"))
 	last, _ := strconv.ParseInt(strings.TrimSpace(string(read("last-check"))), 10, 64)
-	if force || time.Since(time.Unix(last, 0)) >= checkInterval(strings.TrimSpace(string(read("fast-check"))) == "1") {
+	if force || time.Since(time.Unix(last, 0)) >= checkInterval(fastMode()) {
 		if e = check(repo, cur); e != nil {
 			status("Не удалось проверить обновления; повторим автоматически.")
 			fmt.Println(e)
@@ -529,8 +544,7 @@ func run() error {
 			return nil
 		}
 		if e = install(m); e != nil {
-			status("Hub " + m.Version + " ожидает безопасной установки.")
-			fmt.Println(e)
+			status("Hub " + m.Version + ": " + e.Error())
 		}
 	}
 	return nil
