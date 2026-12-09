@@ -338,7 +338,21 @@ func recoverSwap() error {
 	os.Remove(filepath.Join(dir, "swap-path"))
 	return nil
 }
+// Relaunch an application bundle explicitly through LaunchServices, not a document
+// or a Unix executable. No shell, Terminal, or .command installer is involved.
+func relaunchHub() {
+	if e := cmd("/usr/bin/open", "-n", "-a", app); e != nil {
+		fmt.Println("Hub relaunch:", e)
+	}
+}
+
 func install(m Manifest) (err error) {
+	restart := false
+	defer func() {
+		if restart {
+			relaunchHub()
+		}
+	}()
 	unlock, e := lock(filepath.Join(base, "update-apply.lock"))
 	if e != nil {
 		return e
@@ -363,13 +377,7 @@ func install(m Manifest) (err error) {
 	if !strings.Contains(out("/usr/bin/file", filepath.Join(dir, "pending-engine")), "x86_64") {
 		return errors.New("неверная архитектура")
 	}
-	restart, e := closeIdle(fastMode())
-	if restart {
-		defer func() { exec.Command("/usr/bin/open", app).Run() }()
-	}
-	if e != nil {
-		return e
-	}
+	// Prepare and sign the replacement while the existing window is still visible.
 	// Preserve the installed application, bundle ID, path, user data and worker plist.
 	work, e := os.MkdirTemp("/Applications", ".hub-update-")
 	if e != nil {
@@ -395,7 +403,7 @@ func install(m Manifest) (err error) {
 		return e
 	}
 	p := filepath.Join(stage, "Contents", "Info.plist")
-	for k, val := range map[string]string{"CFBundleShortVersionString": m.Version, "CFBundleVersion": m.Version, "CFBundleDisplayName": "Hub", "CFBundleName": "Hub"} {
+	for k, val := range map[string]string{"CFBundleShortVersionString": m.Version, "CFBundleVersion": m.Version, "CFBundleDisplayName": "Hub", "CFBundleName": "Hub", "CFBundleExecutable": "FamilyHub", "CFBundlePackageType": "APPL"} {
 		if e = setPlist(p, k, val); e != nil {
 			return e
 		}
@@ -420,6 +428,11 @@ func install(m Manifest) (err error) {
 	}
 	os.RemoveAll(backup)
 	if e = os.Rename(backupTemp, backup); e != nil {
+		return e
+	}
+	// Only close the GUI once staging, validation and backup have succeeded.
+	restart, e = closeIdle(fastMode())
+	if e != nil {
 		return e
 	}
 	if len(pids(wp)) > 0 || len(pids(ep)) > 0 {
