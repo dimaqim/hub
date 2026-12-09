@@ -1,7 +1,9 @@
 #if __has_include(<Cocoa/Cocoa.h>)
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
+#import <AVFoundation/AVFoundation.h>
 #include <stdio.h>
+#include <math.h>
 #include <string.h>
 #else
 typedef signed char BOOL; typedef unsigned long NSUInteger; typedef long NSInteger; typedef double CGFloat; typedef struct {double x,y;} NSPoint; typedef struct {double width,height;} NSSize; typedef struct {NSPoint origin; NSSize size;} NSRect;
@@ -55,10 +57,27 @@ static BOOL hubMatches(NSRunningApplication *a, NSString *kind) {
         [name isEqualToString:@"Telegram"] || [name isEqualToString:@"Telegram Desktop"];
     return [kind isEqualToString:@"all"];
 }
+static int hubThumbnail(NSString *path) {
+    AVURLAsset *asset=[AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:path] options:@{AVURLAssetPreferPreciseDurationAndTimingKey:@NO}];
+    AVAssetImageGenerator *generator=[[AVAssetImageGenerator alloc] initWithAsset:asset];
+    generator.appliesPreferredTrackTransform=YES;
+    generator.maximumSize=CGSizeMake(320,180);
+    double seconds=CMTimeGetSeconds(asset.duration);
+    double target=isfinite(seconds)&&seconds>0 ? MIN(30.0,seconds*0.15) : 0;
+    CGImageRef frame=[generator copyCGImageAtTime:CMTimeMakeWithSeconds(target,600) actualTime:NULL error:NULL];
+    if(!frame && target>0) frame=[generator copyCGImageAtTime:kCMTimeZero actualTime:NULL error:NULL];
+    if(!frame) return 1;
+    NSBitmapImageRep *image=[[NSBitmapImageRep alloc] initWithCGImage:frame];
+    CGImageRelease(frame);
+    NSData *jpeg=[image representationUsingType:NSBitmapImageFileTypeJPEG properties:@{NSImageCompressionFactor:@0.78}];
+    if(!jpeg || jpeg.length>1048576) return 1;
+    return fwrite(jpeg.bytes,1,jpeg.length,stdout)==jpeg.length ? 0 : 1;
+}
 static int hubControl(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc < 3) return 2;
         NSString *action = [NSString stringWithUTF8String:argv[2]];
+        if ([action isEqualToString:@"thumbnail"] && argc == 4) return hubThumbnail([NSString stringWithUTF8String:argv[3]]);
         if ([action isEqualToString:@"list"]) {
             NSMutableArray *list = [NSMutableArray array];
             for (NSRunningApplication *a in NSWorkspace.sharedWorkspace.runningApplications) {
@@ -103,6 +122,7 @@ static NSTask *task;
 @property(nonatomic) BOOL fullscreenTransition;
 @property(nonatomic) BOOL playerFullscreen;
 @property(nonatomic) BOOL playerActive;
+@property(nonatomic) BOOL closePending;
 #else
 @interface FHDelegate:NSObject
 #endif
@@ -111,6 +131,25 @@ static NSTask *task;
 @end
 @implementation FHDelegate
 #if __has_include(<Cocoa/Cocoa.h>)
+- (void)finishClose {
+    if (!self.closePending) return;
+    self.closePending=NO;
+    [NSApp replyToApplicationShouldTerminate:YES];
+}
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    if (!self.playerActive || !self.webView || ![task isRunning]) return NSTerminateNow;
+    if(self.closePending) return NSTerminateLater;
+    self.closePending=YES;
+    [self.webView evaluateJavaScript:@"window.hubPrepareToClose && window.hubPrepareToClose(); true" completionHandler:^(id value,NSError *error){
+        if(error) [self finishClose];
+    }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,4*NSEC_PER_SEC),dispatch_get_main_queue(),^{[self finishClose];});
+    return NSTerminateLater;
+}
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    [NSApp terminate:nil];
+    return NO;
+}
 - (void)notifyPlayerFullscreen {
     NSString *js = self.playerFullscreen ? @"window.hubNativeFullscreenChanged && window.hubNativeFullscreenChanged(true)" : @"window.hubNativeFullscreenChanged && window.hubNativeFullscreenChanged(false)";
     [self.webView evaluateJavaScript:js completionHandler:nil];
@@ -119,6 +158,10 @@ static NSTask *task;
     if (!message.frameInfo.mainFrame ||
         ![message.frameInfo.securityOrigin.host isEqualToString:@"127.0.0.1"] ||
         ![message.body isKindOfClass:NSNumber.class]) return;
+    if ([message.name isEqualToString:@"hubCloseSaved"]) {
+        [self finishClose];
+        return;
+    }
     if ([message.name isEqualToString:@"hubPlayerActive"]) {
         self.playerActive=[message.body boolValue];
         return;
@@ -184,6 +227,7 @@ int main(int argc, const char *argv[]){ @autoreleasepool {
 #if __has_include(<Cocoa/Cocoa.h>)
  [configuration.userContentController addScriptMessageHandler:delegate name:@"hubPlayerFullscreen"];
  [configuration.userContentController addScriptMessageHandler:delegate name:@"hubPlayerActive"];
+ [configuration.userContentController addScriptMessageHandler:delegate name:@"hubCloseSaved"];
  win.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
  win.delegate=delegate; delegate.window=win;
 #endif
