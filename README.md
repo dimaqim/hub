@@ -26,3 +26,9 @@ The `scripts/make-release.sh` helper packages the initial/bootstrap release. `sc
 ## Native Edit shortcuts
 
 Starting with 1.2.8, the signed release engine embeds an Intel macOS 12-compatible Cocoa launcher built by GitHub Actions. The updater extracts it only from an already verified signed engine, validates its Mach-O architecture, stages and signs the app bundle, and installs it atomically. The new launcher provides the standard AppKit Edit menu. Existing 1.2.7 installations migrate to the pinned 1.2.8 updater; if the 1.2.8 engine was installed by the older updater, the new updater repairs the launcher at the same version on its next check. No command file is run. Native shortcut behavior must be verified on Monterey.
+
+## Desktop controls and movie storage (1.2.9)
+
+The home screen shows running regular GUI applications, their icons and live Open/Quit controls for Safari and Telegram. Quit requests use AppKit's ordinary termination mechanism, preserving save prompts; Hub, Finder and background/system services are excluded. The system Trash is emptied only after an explicit confirmation, using Finder's standard command. macOS may request Automation or file-access permission.
+
+New files are downloaded into `~/Downloads/Фильмы`. Existing Drive hierarchy and file names are preserved; individual root or category-level files get a title directory. Existing files in `~/Movies/Family Hub` are migrated locally without overwriting existing files, preserving playback progress and the original delivery journal. Deleting a movie sends the local file to the system Trash; remote Google Drive files remain untouched. If a collision prevents migration, the original is preserved and an error is shown.
