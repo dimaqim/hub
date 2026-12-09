@@ -159,7 +159,11 @@ static NSTask *task;
         ![message.frameInfo.securityOrigin.host isEqualToString:@"127.0.0.1"] ||
         ![message.body isKindOfClass:NSNumber.class]) return;
     if ([message.name isEqualToString:@"hubCloseSaved"]) {
-        [self finishClose];
+        if ([message.body boolValue]) [self finishClose];
+        else if (self.closePending) {
+            self.closePending=NO;
+            [NSApp replyToApplicationShouldTerminate:NO];
+        }
         return;
     }
     if ([message.name isEqualToString:@"hubPlayerActive"]) {
