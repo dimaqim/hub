@@ -64,9 +64,15 @@ func migrateLegacyLibrary() error {
 		if e != nil { return e }
 		target,e := safePath(rel)
 		if e != nil { return e }
-		if _,e = os.Lstat(target); !os.IsNotExist(e) {
+		// If a previous run was interrupted between linking and unlinking,
+		// the two names point to the exact same inode. Complete that move only.
+		if existing, er := os.Lstat(target); er == nil {
+			original, er := os.Lstat(p)
+			if er == nil && original.Mode().IsRegular() && existing.Mode().IsRegular() && os.SameFile(original,existing) {
+				return os.Remove(p)
+			}
 			return fmt.Errorf("Перенос остановлен: файл %s уже существует. Старый файл сохранён.",rel)
-		}
+		} else if !os.IsNotExist(er) { return er }
 		if e = os.MkdirAll(filepath.Dir(target),0755); e != nil { return e }
 		// Record the new progress key before moving. Keep the old key as well,
 		// so an interrupted migration never loses the previous position.
