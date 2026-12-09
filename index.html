@@ -254,12 +254,12 @@ function playbackSnapshot(done=false){
  if(!current||resumePending)return null;
  const v=$('vid'),pos=validPosition(v.currentTime)?v.currentTime:lastPosition;
  if(!validPosition(pos)||v.readyState<1)return null;
- return {path:current.path,on:explicitSeek,progress:{position:pos,duration:Number.isFinite(v.duration)&&v.duration>0?v.duration:0,done:done||v.ended}}
+ return {path:current.path,on:explicitSeek&&pos===0,progress:{position:pos,duration:Number.isFinite(v.duration)&&v.duration>0?v.duration:0,done:done||v.ended}}
 }
 function saveVideo(done=false){
  const snapshot=playbackSnapshot(done);if(!snapshot)return Promise.resolve(true);
  const path=snapshot.path;delete snapshot.path;
- return writeProgress('progress-playback',path,snapshot).then(ok=>{if(ok&&current&&current.path===path&&snapshot.progress.position===0)explicitSeek=false;return ok})
+ return writeProgress('progress-playback',path,snapshot).then(ok=>{if(ok&&current&&current.path===path&&$('vid').currentTime===snapshot.progress.position)explicitSeek=false;return ok})
 }
 async function finishCurrent(){if(!current)return;const m=current;const done=!m.progress.done;await saveVideo();await mark(m,done)}
 for(const event of ['loadeddata','canplay','durationchange','progress'])$('vid').addEventListener(event,attemptResume);
