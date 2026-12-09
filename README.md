@@ -13,6 +13,10 @@ An existing macOS Monterey Intel installation is upgraded in place. The applicat
 
 In Hub settings, enable test mode for a 10-second release check while Hub is open and faster idle installation. The GUI wakes the existing signed updater via launchctl without changing its installed binary or LaunchAgent. When Hub is closed the existing background schedule applies. Return to the home screen or quit Hub after publishing. Disable test mode before handing the Mac to parents. The upgrade from 1.2.0 requires running the signed release's Setup.command once to replace the independent updater and its LaunchAgent; later engine releases install automatically. A manual check is also available in settings.
 
+## Google Drive authentication
+
+Create a Google Cloud project, enable Google Drive API, configure Google Auth Platform (External / In production for a family-use app), and create an OAuth client of type Desktop app. In Hub settings, enter the folder URL, client ID and client secret. Hub requests drive.readonly and uses the existing local rclone configuration, never the default shared OAuth client. The Google account must have reader access to the shared folder. External clients in Testing have seven-day refresh-token expiry. Do not commit credentials, tokens or rclone configuration. Existing working remotes remain unchanged on failed reauthorization.
+
 ## Security
 
 The initial bootstrap trusts the public key distributed by the repository owner. A private RSA key is generated on the publisher's Mac and added to the repository's encrypted Actions secret `HUB_SIGNING_KEY`; it must never be committed. A compromised GitHub account or workflow with write access could publish malicious signed code. Keep MFA enabled, restrict write access, review changes and protect the main branch. The signing key is not on the parents' computer. No shell scripts are downloaded or evaluated by the updater.
