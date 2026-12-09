@@ -32,7 +32,7 @@ import (
 
 //go:embed index.html
 var page []byte
-var buildVersion = "1.2.0"
+var buildVersion = "1.2.1"
 var home, base, library string
 var httpClient = &http.Client{Timeout: 10 * time.Minute}
 var allowed = map[string]bool{".mp4": true, ".m4v": true, ".mov": true, ".mkv": true, ".avi": true, ".webm": true, ".mpg": true, ".mpeg": true, ".ts": true, ".srt": true, ".ass": true, ".ssa": true, ".vtt": true}
@@ -841,7 +841,7 @@ func serve() (string, func(), error) {
 		if route == "api/state" && r.Method == "GET" {
 			s := config()
 			s.Token = ""
-			jsonOut(w, map[string]any{"settings": s, "connected": fileExists(conf()), "status": statusNow(), "movies": movies(), "free": space(), "iina": playerCLI() != "", "rustdesk": appInstalled("RustDesk"), "telegram": appInstalled("Telegram") || appInstalled("Telegram Desktop"), "agent": fileExists(agentPath()), "updateStatus": updateStatusText()})
+			jsonOut(w, map[string]any{"settings": s, "connected": fileExists(conf()), "status": statusNow(), "movies": movies(), "free": space(), "iina": playerCLI() != "", "rustdesk": appInstalled("RustDesk"), "telegram": appInstalled("Telegram") || appInstalled("Telegram Desktop"), "agent": fileExists(agentPath()), "updateStatus": updateStatusText(), "updateFast": fastUpdateMode()})
 			return
 		}
 		if route == "media" && r.Method == "GET" {
@@ -893,6 +893,28 @@ func serve() (string, func(), error) {
 				return
 			}
 			result(w, write("ui-idle.json", map[string]any{"pid": os.Getpid(), "parent": os.Getppid(), "at": time.Now().Unix()}))
+		case "update-mode":
+			if !fileExists(filepath.Join(base, "updater", "hub-updater")) {
+				result(w, errors.New("Механизм обновлений пока не установлен"))
+				return
+			}
+			marker := filepath.Join(base, "updater", "fast-check")
+			var e error
+			if data.On {
+				e = os.WriteFile(marker, []byte("1"), 0600)
+			} else {
+				e = os.Remove(marker)
+				if os.IsNotExist(e) {
+					e = nil
+				}
+			}
+			if e == nil {
+				e = os.WriteFile(filepath.Join(base, "updater", "check-now"), []byte("1"), 0600)
+			}
+			result(w, e)
+			if e == nil {
+				go exec.Command("/bin/launchctl", "kickstart", fmt.Sprintf("gui/%d/local.hub.updater", os.Getuid())).Run()
+			}
 		case "check-update":
 			if !fileExists(filepath.Join(base, "updater", "hub-updater")) {
 				result(w, errors.New("Механизм обновлений пока не установлен"))
@@ -1022,10 +1044,15 @@ func serve() (string, func(), error) {
 	go server.Serve(l)
 	return "http://" + host + prefix, func() { server.Close() }, nil
 }
+func fastUpdateMode() bool {
+	b, _ := os.ReadFile(filepath.Join(base, "updater", "fast-check"))
+	return strings.TrimSpace(string(b)) == "1"
+}
+
 func updateStatusText() string {
 	b, e := os.ReadFile(filepath.Join(base, "updater", "status.txt"))
 	if e != nil {
-		return "Автоматическая проверка каждые 10 часов."
+		return "Ожидается первая проверка обновлений."
 	}
 	return strings.TrimSpace(string(b))
 }
