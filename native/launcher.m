@@ -102,6 +102,7 @@ static NSTask *task;
 @property(nonatomic,weak) WKWebView *webView;
 @property(nonatomic) BOOL fullscreenTransition;
 @property(nonatomic) BOOL playerFullscreen;
+@property(nonatomic) BOOL playerActive;
 #else
 @interface FHDelegate:NSObject
 #endif
@@ -115,10 +116,14 @@ static NSTask *task;
     [self.webView evaluateJavaScript:js completionHandler:nil];
 }
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
-    if (![message.name isEqualToString:@"hubPlayerFullscreen"] || !message.frameInfo.mainFrame ||
+    if (!message.frameInfo.mainFrame ||
         ![message.frameInfo.securityOrigin.host isEqualToString:@"127.0.0.1"] ||
         ![message.body isKindOfClass:NSNumber.class]) return;
-    if (self.fullscreenTransition || !self.window) return;
+    if ([message.name isEqualToString:@"hubPlayerActive"]) {
+        self.playerActive=[message.body boolValue];
+        return;
+    }
+    if (![message.name isEqualToString:@"hubPlayerFullscreen"] || self.fullscreenTransition || !self.window) return;
     BOOL desired = [message.body boolValue];
     BOOL windowFullscreen = (self.window.styleMask & NSWindowStyleMaskFullScreen) != 0;
     self.playerFullscreen = desired;
@@ -178,6 +183,7 @@ int main(int argc, const char *argv[]){ @autoreleasepool {
  NSRect r={{0,0},{1050,720}}; NSWindow *win=[[NSWindow alloc] initWithContentRect:r styleMask:15 backing:2 defer:0]; [win setTitle:@"Hub — Семейный кинотеатр"]; [win setMinSize:(NSSize){720,520}]; [win setReleasedWhenClosed:0]; WKWebViewConfiguration *configuration=[WKWebViewConfiguration new];
 #if __has_include(<Cocoa/Cocoa.h>)
  [configuration.userContentController addScriptMessageHandler:delegate name:@"hubPlayerFullscreen"];
+ [configuration.userContentController addScriptMessageHandler:delegate name:@"hubPlayerActive"];
  win.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
  win.delegate=delegate; delegate.window=win;
 #endif
@@ -186,6 +192,11 @@ int main(int argc, const char *argv[]){ @autoreleasepool {
  delegate.webView=view;
  // Escape is handled before WebKit's native video controls can consume it.
  [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event){
+     if(event.keyCode==49 && delegate.playerActive && event.window==win &&
+        !(event.modifierFlags & (NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption|NSEventModifierFlagShift))){
+         if(!event.isARepeat) [view evaluateJavaScript:@"window.hubTogglePlayback && window.hubTogglePlayback()" completionHandler:nil];
+         return nil;
+     }
      if(event.keyCode==53 && delegate.playerFullscreen && event.window==win && !delegate.fullscreenTransition){
          delegate.playerFullscreen=NO;
          if(win.styleMask & NSWindowStyleMaskFullScreen){delegate.fullscreenTransition=YES; [win toggleFullScreen:nil];}
