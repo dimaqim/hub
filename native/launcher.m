@@ -1,6 +1,8 @@
 #if __has_include(<Cocoa/Cocoa.h>)
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
+#include <stdio.h>
+#include <string.h>
 #else
 typedef signed char BOOL; typedef unsigned long NSUInteger; typedef long NSInteger; typedef double CGFloat; typedef struct {double x,y;} NSPoint; typedef struct {double width,height;} NSSize; typedef struct {NSPoint origin; NSSize size;} NSRect;
 #define nil ((id)0)
@@ -23,6 +25,76 @@ typedef signed char BOOL; typedef unsigned long NSUInteger; typedef long NSInteg
 @interface WKWebView:NSObject - (id)initWithFrame:(NSRect)r configuration:(id)c; - (void)setAutoresizingMask:(NSUInteger)m; - (id)loadRequest:(id)r; @end
 extern NSString *NSTemporaryDirectory(void);
 #endif
+#if __has_include(<Cocoa/Cocoa.h>)
+static BOOL hubEligibleApp(NSRunningApplication *a) {
+    if (a.terminated || a.activationPolicy != NSApplicationActivationPolicyRegular) return NO;
+    NSString *path = a.bundleURL.path ?: @"";
+    if ([a.bundleIdentifier isEqualToString:@"com.apple.finder"] ||
+        [path isEqualToString:@"/Applications/Family Hub.app"] ||
+        [path.lastPathComponent isEqualToString:@"Family Hub.app"] ||
+        [path.lastPathComponent isEqualToString:@"Hub.app"]) return NO;
+    return a.processIdentifier > 1 && path.length > 0;
+}
+static NSString *hubAppIcon(NSRunningApplication *a) {
+    NSImage *source = a.icon;
+    if (!source) return @"";
+    NSImage *image = [[NSImage alloc] initWithSize:NSMakeSize(40,40)];
+    [image lockFocus];
+    [source drawInRect:NSMakeRect(0,0,40,40) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithFocusedViewRect:NSMakeRect(0,0,40,40)];
+    [image unlockFocus];
+    NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    return png ? [png base64EncodedStringWithOptions:0] : @"";
+}
+static BOOL hubMatches(NSRunningApplication *a, NSString *kind) {
+    NSString *bid = a.bundleIdentifier ?: @"";
+    NSString *name = a.localizedName ?: @"";
+    if ([kind isEqualToString:@"safari"]) return [bid isEqualToString:@"com.apple.Safari"];
+    if ([kind isEqualToString:@"telegram"]) return [bid isEqualToString:@"ru.keepcoder.Telegram"] ||
+        [bid isEqualToString:@"org.telegram.desktop"] ||
+        [name isEqualToString:@"Telegram"] || [name isEqualToString:@"Telegram Desktop"];
+    return [kind isEqualToString:@"all"];
+}
+static int hubControl(int argc, const char *argv[]) {
+    @autoreleasepool {
+        if (argc < 3) return 2;
+        NSString *action = [NSString stringWithUTF8String:argv[2]];
+        if ([action isEqualToString:@"list"]) {
+            NSMutableArray *list = [NSMutableArray array];
+            for (NSRunningApplication *a in NSWorkspace.sharedWorkspace.runningApplications) {
+                if (!hubEligibleApp(a)) continue;
+                [list addObject:@{@"name": a.localizedName ?: @"Программа",
+                    @"pid": @(a.processIdentifier), @"id": a.bundleIdentifier ?: @"",
+                    @"kind": hubMatches(a,@"safari") ? @"safari" : hubMatches(a,@"telegram") ? @"telegram" : @"other",
+                    @"icon": hubAppIcon(a)}];
+            }
+            NSData *json = [NSJSONSerialization dataWithJSONObject:list options:0 error:NULL];
+            if (!json) return 1;
+            fwrite(json.bytes,1,json.length,stdout);
+            return 0;
+        }
+        if ([action isEqualToString:@"quit"] && argc == 4) {
+            NSString *kind = [NSString stringWithUTF8String:argv[3]];
+            if (![@[@"all",@"safari",@"telegram"] containsObject:kind]) return 2;
+            BOOL ok = YES;
+            for (NSRunningApplication *a in NSWorkspace.sharedWorkspace.runningApplications) {
+                if (!hubEligibleApp(a) || !hubMatches(a,kind)) continue;
+                // Normal quit, never forceTerminate: unsaved documents can be saved.
+                if (![a terminate]) ok = NO;
+            }
+            return ok ? 0 : 1;
+        }
+        if ([action isEqualToString:@"trash"] && argc == 4) {
+            NSString *path = [NSString stringWithUTF8String:argv[3]];
+            NSError *error = nil;
+            BOOL ok = [NSFileManager.defaultManager trashItemAtURL:[NSURL fileURLWithPath:path] resultingItemURL:NULL error:&error];
+            if (!ok) fprintf(stderr,"%s\n",error.localizedDescription.UTF8String ?: "Trash failed");
+            return ok ? 0 : 1;
+        }
+        return 2;
+    }
+}
+#endif
 static NSTask *task;
 @interface FHDelegate:NSObject
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)sender;
@@ -32,7 +104,10 @@ static NSTask *task;
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)sender {return 1;}
 - (void)applicationWillTerminate:(id)note {if ([task isRunning]) [task terminate];}
 @end
-int main(void){ @autoreleasepool {
+int main(int argc, const char *argv[]){ @autoreleasepool {
+#if __has_include(<Cocoa/Cocoa.h>)
+ if(argc>1 && strcmp(argv[1],"--hub-desktop-control-v1")==0) return hubControl(argc,argv);
+#endif
  NSApplication *app=[NSApplication sharedApplication]; [app setActivationPolicy:0]; FHDelegate *delegate=[FHDelegate new]; [app setDelegate:delegate];
  NSMenu *bar=[[NSMenu alloc] initWithTitle:@"Family Hub"]; NSMenuItem *root=[[NSMenuItem alloc] initWithTitle:@"Family Hub" action:0 keyEquivalent:@""]; [bar addItem:root]; NSMenu *menu=[[NSMenu alloc] initWithTitle:@"Family Hub"]; [menu addItem:[[NSMenuItem alloc] initWithTitle:@"Закрыть Family Hub" action:@selector(terminate:) keyEquivalent:@"q"]]; [root setSubmenu:menu];
  // Standard AppKit Edit menu routes keyboard equivalents to the focused WebKit responder.
