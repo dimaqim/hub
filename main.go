@@ -32,7 +32,8 @@ import (
 
 //go:embed index.html
 var page []byte
-var buildVersion = "1.2.7"
+var buildVersion = "1.2.8"
+var nativeLauncherB64 string // populated only by the signed release build
 var home, base, library string
 var httpClient = &http.Client{Timeout: 10 * time.Minute}
 var allowed = map[string]bool{".mp4": true, ".m4v": true, ".mov": true, ".mkv": true, ".avi": true, ".webm": true, ".mpg": true, ".mpeg": true, ".ts": true, ".srt": true, ".ass": true, ".ssa": true, ".vtt": true}
@@ -1103,6 +1104,11 @@ func updateStatusText() string {
 	return strings.TrimSpace(string(b))
 }
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--native-launcher" {
+		if nativeLauncherB64 == "" { os.Exit(1) }
+		fmt.Print(nativeLauncherB64)
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--version" {
 		fmt.Println(buildVersion)
 		return
