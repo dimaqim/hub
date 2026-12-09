@@ -138,7 +138,7 @@ function catalogItems(folders,movies,folder,filter,q){
 }
 function openFolder(path){folderPath=path;libraryRenderKey='';renderMovies();window.scrollTo(0,0)}
 function folderUp(){const parts=folderPath.split('/');parts.pop();openFolder(parts.join('/'))}
-let powerAction='';function powerAsk(a){powerAction=a;$('powerTitle').textContent=a==='restart'?'Перезагрузить компьютер?':'Выключить компьютер?';$('powerConfirm').textContent=a==='restart'?'Перезагрузить':'Выключить';$('powerModal').classList.remove('hidden');$('powerConfirm').focus()}function powerCancel(){powerAction='';$('powerModal').classList.add('hidden')}async function powerExecute(){const a=powerAction;powerCancel();if(a)await act(a)}document.addEventListener('keydown',e=>{if(e.key==='Escape'&&powerAction)powerCancel()});function back(){if(screen==='library'&&folderPath){folderUp();return}go(screen==='player'?'library':'home')}async function go(s){if(leavingPlayer)return;if(screen==='player'&&s!=='player'){leavingPlayer=true;setPlayerFullscreen(false);clearTimeout(controlsTimer);document.body.classList.remove('controls-hidden');const saved=saveVideo();$('vid').pause();await saved;await progressQueue;$('vid').onloadedmetadata=null;$('vid').onerror=null;current=null;resumePending=false;$('vid').removeAttribute('src');$('vid').load();try{await api('playback-state',{on:false})}catch(e){}leavingPlayer=false}screen=s;notifyNativePlayerActive(s==='player');document.querySelectorAll('.screen').forEach(x=>x.classList.toggle('active',x.id===s));$('back').classList.toggle('hidden',s==='home');if(s==='library'){renderMovies();refresh()}if(s==='settings')fillSettings();window.scrollTo(0,0)}function fillSettings(){if(!loadedSettings){$('folderId').value=state.settings.folder||'';$('chat').value=state.settings.chat||'';loadedSettings=true}renderStatus()}
+let powerAction='';function powerAsk(a){powerAction=a;$('powerTitle').textContent=a==='restart'?'Перезагрузить компьютер?':'Выключить компьютер?';$('powerConfirm').textContent=a==='restart'?'Перезагрузить':'Выключить';$('powerModal').classList.remove('hidden');$('powerConfirm').focus()}function powerCancel(){powerAction='';$('powerModal').classList.add('hidden')}async function powerExecute(){const a=powerAction;powerCancel();if(a)await act(a)}document.addEventListener('keydown',e=>{if(e.key==='Escape'&&powerAction)powerCancel()});function back(){if(screen==='library'&&folderPath){folderUp();return}go(screen==='player'?'library':'home')}async function go(s){if(leavingPlayer)return;if(screen==='player'&&s!=='player'){leavingPlayer=true;const v=$('vid');v.pause();const saved=await saveVideo();await progressQueue;if(!saved){leavingPlayer=false;toast('Не удалось сохранить позицию. Нажмите Назад ещё раз.');return}setPlayerFullscreen(false);clearTimeout(controlsTimer);clearTimeout(resumeTimeout);document.body.classList.remove('controls-hidden');v.onloadedmetadata=null;v.onerror=null;current=null;resumePending=false;resumeRequested=false;v.removeAttribute('src');v.load();try{await api('playback-state',{on:false})}catch(e){}leavingPlayer=false}if(s==='library'&&screen==='home'){folderPath='';filterValue='all';$('search').value='';document.querySelectorAll('[data-filter]').forEach(x=>x.classList.toggle('active',x.dataset.filter==='all'));libraryRenderKey=''}screen=s;notifyNativePlayerActive(s==='player');document.querySelectorAll('.screen').forEach(x=>x.classList.toggle('active',x.id===s));$('back').classList.toggle('hidden',s==='home');if(s==='library'){renderMovies();refresh()}if(s==='settings')fillSettings();window.scrollTo(0,0)}function fillSettings(){if(!loadedSettings){$('folderId').value=state.settings.folder||'';$('chat').value=state.settings.chat||'';loadedSettings=true}renderStatus()}
 let refreshSeq=0,appliedRefresh=0,progressRevision=0;
 async function refresh(){const seq=++refreshSeq,rev=progressRevision;try{const r=await fetch('api/state');const next=await r.json();if(seq<appliedRefresh||rev!==progressRevision)return;appliedRefresh=seq;state=next;renderStatus();if(screen==='library')renderMovies()}catch(e){$('statusText').textContent='Не удалось обновить состояние'}}function renderStatus(){let s=state.status||{};$('free').textContent='Свободно '+Math.floor((state.free||0)/1e9)+' ГБ';$('dot').className='dot '+(s.state==='error'?'err':(['setup','checking','downloading'].includes(s.state)?'busy':''));$('statusTitle').textContent=s.state==='error'?'Требуется внимание':s.state==='downloading'?'Загрузка':s.state==='setup'?'Настройка':s.state==='checking'?'Проверка':'Готово к работе';$('statusText').textContent=s.message||'';$('last').textContent=s.last?'Последняя операция: '+s.last:'';$('transfer').classList.toggle('hidden',s.state!=='downloading');$('transferBar').style.width=(s.percent||0)+'%';$('transferText').textContent=`${s.current||0} / ${s.total||0} · ${s.file||''} · ${s.percent||0}%`;$('connection').textContent=state.connected?'Google Drive подключён. '+(s.message||''):(s.message||'Google Drive пока не подключён.');$('agent').textContent=state.agent?'Включена':'Не настроена';$('iinaState').textContent=state.iina?'Установлен':'Не установлен';$('rustState').textContent=state.rustdesk?'Установлен':'Не установлен';$('updateStatus').textContent=state.updateStatus||'Ожидается первая проверка обновлений.';$('updateInterval').textContent=state.updateFast?'Режим тестирования: каждые 10 секунд, без ожидания простоя.':'Обычная проверка: каждые 20 минут.';$('updateMode').textContent=state.updateFast?'Выключить режим тестирования':'Включить режим тестирования'}
 async function download(){if(!state.connected){go('settings');toast('Сначала подключите Google Drive');return}if(await act('download')){toast('Проверяем новые фильмы');setTimeout(refresh,700)}}async function help(){if(!state.rustdesk){go('settings');toast('Сначала установите RustDesk');return}if(await act('help'))toast('RustDesk открыт. Ожидайте подключения.')}async function setupDrive(){if(!$('folderId').value.trim()){toast('Вставьте ссылку на папку');return}const clientID=$('driveClientID').value.trim(),clientSecret=$('driveClientSecret').value.trim();if(!clientID||!clientSecret){toast('Укажите собственный OAuth Client ID и Client Secret');return}if(await act('setup',{folder:$('folderId').value.trim(),clientID,clientSecret})){$('driveClientSecret').value='';toast('Откроется браузер для входа в Google')}}async function saveSettings(){if(await act('settings',{chat:$('chat').value.trim(),token:$('token').value.trim()}))$('token').value=''}
@@ -174,7 +174,7 @@ function renderMovies(){
  }
  if(!view.dirs.length&&!view.files.length)list.append(elem('div','empty',filterValue==='continue'?'Здесь будут фильмы, которые вы не досмотрели.':filterValue==='done'?'Здесь будут просмотренные фильмы.':folderPath?'В этой папке пока нет подходящих видео.':'Фильмы появятся здесь после загрузки.'))
 }
-let progressQueue=Promise.resolve(),resumePending=false,closingPlayer=false,leavingPlayer=false;
+let progressQueue=Promise.resolve(),resumePending=false,closingPlayer=false,leavingPlayer=false,resumeTarget=0,resumeRequested=false,resumeTimeout,lastPosition=0,explicitSeek=false;
 function applyProgress(path,p){progressRevision++;const m=state.movies.find(x=>x.path===path);if(m)m.progress={...p};if(current&&current.path===path){current.progress={...p};updateWatchedButton()}if(screen==='library')renderMovies()}
 function writeProgress(action,path,extra){const request=async()=>{try{const r=await api(action,{path,...extra});if(!r.ok||!r.progress){toast(r.message||'Не удалось сохранить просмотр');return false}applyProgress(path,r.progress);return true}catch(e){toast('Не удалось сохранить просмотр');return false}};const job=progressQueue.then(request,request);progressQueue=job.catch(()=>false);return job}
 async function mark(m,done){const ok=await writeProgress('progress-mark',m.path,{on:done});if(ok){toast(done?'Отмечено просмотренным':'Отметка снята');await refresh()}return ok}
@@ -208,18 +208,72 @@ function setPlayerFullscreen(on){if(on&&screen!=='player')return;if(fullscreenPe
 }
 function togglePlayerFullscreen(){setPlayerFullscreen(!playerFullscreen)}
 function updatePlayPause(){const v=$('vid');setIconLabel($('playPauseButton'),v.paused?'play':'pause',v.paused?'Продолжить':'Пауза')}
-window.hubTogglePlayback=function(){if(screen!=='player'||!current)return;const v=$('vid');if(v.paused)v.play().catch(()=>toast('Не удалось воспроизвести видео'));else v.pause();updatePlayPause()}
+window.hubTogglePlayback=function(){if(screen!=='player'||!current)return;if(resumePending){resumeRequested=false;attemptResume();return}const v=$('vid');if(v.paused)v.play().catch(()=>toast('Не удалось воспроизвести видео'));else v.pause();updatePlayPause()}
 document.addEventListener('keydown',e=>{if(screen!=='player'||e.metaKey||e.ctrlKey||e.altKey||e.shiftKey)return;if(e.code==='Space'||e.key===' '){e.preventDefault();e.stopImmediatePropagation();if(!e.repeat)window.hubTogglePlayback()}else if(e.key==='Escape'&&playerFullscreen){e.preventDefault();e.stopImmediatePropagation();setPlayerFullscreen(false)}},true);
-let openingPlayer=false;async function play(m){if(openingPlayer)return;openingPlayer=true;try{const r=await api('playback-state',{on:true});if(!r.ok){toast(r.message);return}current=m;resumePending=true;closingPlayer=false;go('player');}catch(e){toast('Не удалось открыть плеер');return}finally{openingPlayer=false}$('playerTitle').textContent=m.title;$('playingName').textContent=playingLabel(m);$('playingName').title=playingLabel(m);updateWatchedButton();$('speedSelect').value='1';$('playHint').textContent='Встроенный плеер Hub · Прогресс сохраняется автоматически.';let v=$('vid');v.onloadedmetadata=()=>{if(!current||current.path!==m.path)return;const pos=current.progress.position;if(pos>0&&!current.progress.done&&pos<v.duration){v.currentTime=pos;if(!v.seeking)resumePending=false}else resumePending=false;v.playbackRate=1;v.play().catch(()=>{})};v.onerror=()=>{if(screen!=='player'||!current||current.path!==m.path)return;const message='Этот файл или его кодек не поддерживается встроенным плеером Hub.';$('playHint').textContent=message;toast(message);showPlayerControls()};v.src='media?path='+encodeURIComponent(m.path);v.load();v.focus();updatePlayPause();updateOverlayControls()}function saveVideo(done=false){if(!current||resumePending)return Promise.resolve(true);const v=$('vid');if(!Number.isFinite(v.duration)||v.duration<=0||!Number.isFinite(v.currentTime))return Promise.resolve(true);return writeProgress('progress-playback',current.path,{progress:{position:v.currentTime,duration:v.duration,done:done||v.ended}})}
+// Restore the actual stored position before starting playback. Never save a
+// transient zero reported by WebKit while metadata or a resume seek is pending.
+function validPosition(value){return Number.isFinite(value)&&value>=0}
+function resumePosition(p){return p&&!p.done&&validPosition(Number(p.position))?Number(p.position):0}
+function requestedPosition(target,duration){return Number.isFinite(duration)&&duration>0?Math.min(target,Math.max(0,duration-.1)):target}
+function finishResume(){
+ if(!current||!resumePending)return;
+ resumePending=false;resumeRequested=false;clearTimeout(resumeTimeout);
+ const v=$('vid');lastPosition=validPosition(v.currentTime)?v.currentTime:resumeTarget;
+ $('playHint').textContent='Встроенный плеер Hub · Прогресс сохраняется автоматически.';
+ v.play().catch(()=>{$('playHint').textContent='Нажмите кнопку «Продолжить» для воспроизведения.'});
+}
+function attemptResume(){
+ if(!current||!resumePending)return;
+ const v=$('vid');if(v.readyState<1)return;
+ const target=requestedPosition(resumeTarget,v.duration);
+ if(target<=0){finishResume();return}
+ if(!v.seeking&&Math.abs(v.currentTime-target)<1.25){finishResume();return}
+ if(!resumeRequested){try{resumeRequested=true;v.currentTime=target;if(!v.seeking&&Math.abs(v.currentTime-target)<1.25)finishResume()}catch(e){resumeRequested=false}}
+}
+let openingPlayer=false;
+async function play(m){
+ if(openingPlayer||leavingPlayer||screen==='player')return;
+ openingPlayer=true;let locked=false;
+ try{
+  await progressQueue;
+  const r=await api('playback-state',{on:true});if(!r.ok){toast(r.message);return}locked=true;
+  const response=await fetch('api/progress?path='+encodeURIComponent(m.path),{cache:'no-store'}),stored=await response.json();
+  if(!stored.ok||!stored.progress)throw Error(stored.message||'Не удалось прочитать позицию фильма');
+  current={...m,progress:stored.progress};applyProgress(m.path,stored.progress);
+  resumeTarget=resumePosition(stored.progress);lastPosition=resumeTarget;resumePending=true;resumeRequested=false;explicitSeek=false;closingPlayer=false;
+  await go('player');
+ }catch(e){if(locked)try{await api('playback-state',{on:false})}catch(_){}current=null;resumePending=false;toast(e.message||'Не удалось открыть плеер');return}finally{openingPlayer=false}
+ const v=$('vid');
+ $('playerTitle').textContent=m.title;$('playingName').textContent=playingLabel(m);$('playingName').title=playingLabel(m);updateWatchedButton();$('playHint').textContent=resumeTarget>0?'Восстанавливаем позицию '+fmt(resumeTarget)+'…':'Открываем фильм…';
+ v.onloadedmetadata=attemptResume;
+ v.onerror=()=>{if(screen!=='player'||!current||current.path!==m.path)return;clearTimeout(resumeTimeout);const message='Этот файл или его кодек не поддерживается встроенным плеером Hub.';$('playHint').textContent=message;toast(message);showPlayerControls()};
+ v.playbackRate=1;v.src='media?path='+encodeURIComponent(m.path);v.load();v.focus();updatePlayPause();updateOverlayControls();
+ clearTimeout(resumeTimeout);resumeTimeout=setTimeout(()=>{if(resumePending&&current&&current.path===m.path){resumeRequested=false;attemptResume();if(resumePending){$('playHint').textContent='Не удалось перейти к сохранённой позиции. Нажмите «Продолжить» для повторной попытки.';toast('Сохранённая позиция не потеряна.')}}},10000)
+}
+function playbackSnapshot(done=false){
+ if(!current||resumePending)return null;
+ const v=$('vid'),pos=validPosition(v.currentTime)?v.currentTime:lastPosition;
+ if(!validPosition(pos)||v.readyState<1)return null;
+ return {path:current.path,on:explicitSeek,progress:{position:pos,duration:Number.isFinite(v.duration)&&v.duration>0?v.duration:0,done:done||v.ended}}
+}
+function saveVideo(done=false){
+ const snapshot=playbackSnapshot(done);if(!snapshot)return Promise.resolve(true);
+ const path=snapshot.path;delete snapshot.path;
+ return writeProgress('progress-playback',path,snapshot).then(ok=>{if(ok&&current&&current.path===path&&snapshot.progress.position===0)explicitSeek=false;return ok})
+}
 async function finishCurrent(){if(!current)return;const m=current;const done=!m.progress.done;await saveVideo();await mark(m,done)}
-$('vid').addEventListener('seeked',()=>{resumePending=false;if(!leavingPlayer&&!closingPlayer)saveVideo()});
+for(const event of ['loadeddata','canplay','durationchange','progress'])$('vid').addEventListener(event,attemptResume);
+$('vid').addEventListener('timeupdate',()=>{if(resumePending){attemptResume();return}if(current&&validPosition($('vid').currentTime))lastPosition=$('vid').currentTime});
+$('vid').addEventListener('seeking',()=>{if(current&&!resumePending){explicitSeek=true;if(validPosition($('vid').currentTime))lastPosition=$('vid').currentTime}});
+$('vid').addEventListener('seeked',()=>{if(resumePending){resumeRequested=false;attemptResume();return}if(current&&!leavingPlayer&&!closingPlayer){lastPosition=$('vid').currentTime;saveVideo()}});
 $('vid').addEventListener('play',updatePlayPause);
 $('vid').addEventListener('pause',()=>{updatePlayPause();if(!leavingPlayer&&!closingPlayer)saveVideo()});
 $('vid').addEventListener('ended',()=>saveVideo(true));
-window.hubPrepareToClose=async function(){closingPlayer=true;$('vid').pause();await saveVideo();await progressQueue;nativeMessage('hubCloseSaved',true);return true};
+window.hubPrepareToClose=async function(){closingPlayer=true;$('vid').pause();const saved=await saveVideo();await progressQueue;nativeMessage('hubCloseSaved',saved);if(!saved)closingPlayer=false;return saved};
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&screen==='player'&&!closingPlayer)saveVideo()});
-window.addEventListener('pagehide',()=>{if(current&&!resumePending&&!closingPlayer){const v=$('vid');if(Number.isFinite(v.duration)&&v.duration>0)fetch('api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Family-Hub':'1'},body:JSON.stringify({action:'progress-playback',path:current.path,progress:{position:v.currentTime,duration:v.duration,done:v.ended}}),keepalive:true}).catch(()=>{})}});
-setInterval(()=>{if(screen==='player'&&!$('vid').paused&&!leavingPlayer&&!closingPlayer)saveVideo()},3000);refresh();setInterval(refresh,5000);refreshDesktop();setInterval(refreshDesktop,3000);
+window.addEventListener('pagehide',()=>{if(closingPlayer)return;const snapshot=playbackSnapshot();if(snapshot)fetch('api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Family-Hub':'1'},body:JSON.stringify({action:'progress-playback',...snapshot}),keepalive:true}).catch(()=>{})});
+setInterval(()=>{if(screen==='player'&&!$('vid').paused&&!leavingPlayer&&!closingPlayer)saveVideo()},2000);
+refresh();setInterval(refresh,5000);refreshDesktop();setInterval(refreshDesktop,3000);
 let lastInteraction=Date.now(); let idleSent=false; let pendingActions=0;
 const originalAPI=api; api=async function(action,extra={}){if(action==='update-idle')return originalAPI(action,extra);pendingActions++;lastInteraction=Date.now();idleSent=false;try{return await originalAPI(action,extra)}finally{pendingActions--}};
 function reportIdle(force=false){const idle=screen==='home'&&!powerAction&&!confirmTask&&!pendingActions&&Date.now()-lastInteraction>300000;if(force||idle!==idleSent||idle){idleSent=idle;originalAPI('update-idle',{on:idle}).catch(()=>{})}}
