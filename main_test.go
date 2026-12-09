@@ -216,7 +216,8 @@ func TestMediaFolderValidation(t *testing.T) {
 	if got,e:=mediaFolderPath("Series/Season 1");e!=nil||got!=folder{t.Fatal(got,e)}
 	if e:=os.MkdirAll(filepath.Join(library,"Empty"),0700);e!=nil{t.Fatal(e)}
 	if e:=os.Symlink(folder,filepath.Join(library,"Link"));e!=nil{t.Fatal(e)}
-	for _,p:=range []string{"",".","..","/tmp","Empty","Link","Series/Season 1/Episode 1.mkv"}{
+	if got,e:=mediaFolderPath("Empty");e!=nil||got!=filepath.Join(library,"Empty"){t.Fatal(got,e)}
+	for _,p:=range []string{"",".","..","/tmp","Link","Series/Season 1/Episode 1.mkv"}{
 		if _,e:=mediaFolderPath(p);e==nil{t.Fatalf("accepted unsafe or nonmedia folder %q",p)}
 	}
 }
@@ -277,4 +278,45 @@ func TestThumbnailRejectsUnsafePaths(t *testing.T){
 		resp.Body.Close()
 		if resp.StatusCode!=404{t.Fatalf("%s: %d",path,resp.StatusCode)}
 	}
+}
+
+func TestLibraryFoldersAndResumeAtFifteenMinutes(t *testing.T) {
+	t.Setenv("FH_TEST_HOME",t.TempDir())
+	initPaths()
+	for _,p:=range []string{"Во все тяжкие/Сезон 1","Во все тяжкие/Сезон 2","Пустая папка",".скрытая"} {
+		if e:=os.MkdirAll(filepath.Join(library,p),0700);e!=nil{t.Fatal(e)}
+	}
+	rel:="Во все тяжкие/Сезон 1/Серия 02.mp4"
+	if e:=os.WriteFile(filepath.Join(library,rel),[]byte("video"),0600);e!=nil{t.Fatal(e)}
+	folders:=libraryFolders()
+	if len(folders)!=4||strings.Join(folders,"|")!="Во все тяжкие|Во все тяжкие/Сезон 1|Во все тяжкие/Сезон 2|Пустая папка"{t.Fatal(folders)}
+	if p,e:=storeProgress(rel,Progress{Position:900,Duration:2700},"progress-playback",true);e!=nil||p.Position!=900||p.Done{t.Fatal(p,e)}
+	if p,e:=storeProgress(rel,Progress{},"progress-playback",false);e!=nil||p.Position!=900||p.Duration!=2700{t.Fatal(p,e)}
+	u,close,e:=serve()
+	if e!=nil{t.Fatal(e)}
+	defer close()
+	req,e:=http.NewRequest("GET",u+"api/progress",nil)
+	if e!=nil{t.Fatal(e)}
+	q:=req.URL.Query()
+	q.Set("path",rel)
+	req.URL.RawQuery=q.Encode()
+	resp,e:=http.DefaultClient.Do(req)
+	if e!=nil{t.Fatal(e)}
+	defer resp.Body.Close()
+	var result struct{OK bool `json:"ok"`;Progress Progress `json:"progress"`}
+	if e=json.NewDecoder(resp.Body).Decode(&result);e!=nil||!result.OK||result.Progress.Position!=900{t.Fatal(result,e)}
+	if p,e:=storeProgress(rel,Progress{},"progress-mark",true);e!=nil||!p.Done{t.Fatal(p,e)}
+	if list:=movies();len(list)!=1||!list[0].Progress.Done{t.Fatal(list)}
+	if p,e:=storeProgress(rel,Progress{},"progress-mark",false);e!=nil||p.Done||p.Position!=0{t.Fatal(p,e)}
+	if _,e:=storeProgress(rel,Progress{Position:900},"progress-playback",true);e!=nil{t.Fatal(e)}
+	if p,e:=storeProgress(rel,Progress{Position:0},"progress-playback",true);e!=nil||p.Position!=0{t.Fatal(p,e)}
+}
+func TestProgressCorruptionDoesNotEraseHistory(t *testing.T) {
+	t.Setenv("FH_TEST_HOME",t.TempDir())
+	initPaths()
+	path:=filepath.Join(base,"progress.json")
+	if e:=os.WriteFile(path,[]byte("broken json"),0600);e!=nil{t.Fatal(e)}
+	if _,e:=storeProgress("film.mp4",Progress{Position:900},"progress-playback",true);e==nil{t.Fatal("corrupt history silently overwritten")}
+	b,e:=os.ReadFile(path)
+	if e!=nil||string(b)!="broken json"{t.Fatal(string(b),e)}
 }
