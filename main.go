@@ -32,7 +32,7 @@ import (
 
 //go:embed index.html
 var page []byte
-var buildVersion = "1.2.1"
+var buildVersion = "1.2.3"
 var home, base, library string
 var httpClient = &http.Client{Timeout: 10 * time.Minute}
 var allowed = map[string]bool{".mp4": true, ".m4v": true, ".mov": true, ".mkv": true, ".avi": true, ".webm": true, ".mpg": true, ".mpeg": true, ".ts": true, ".srt": true, ".ass": true, ".ssa": true, ".vtt": true}
@@ -1049,6 +1049,34 @@ func fastUpdateMode() bool {
 	return strings.TrimSpace(string(b)) == "1"
 }
 
+// Keep the installed updater as the only downloader and signature verifier.
+// A GUI-side timer can wake older LaunchAgents without reinstalling them.
+const fastUpdatePollInterval = 10 * time.Second
+
+func queueFastUpdateCheck() bool {
+	if !fastUpdateMode() || !fileExists(filepath.Join(base, "updater", "hub-updater")) {
+		return false
+	}
+	return os.WriteFile(filepath.Join(base, "updater", "check-now"), []byte("1"), 0600) == nil
+}
+
+func pollFastUpdates() {
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	ticker := time.NewTicker(fastUpdatePollInterval)
+	defer ticker.Stop()
+	for range ticker.C {
+		if !queueFastUpdateCheck() {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		// No -k: never interrupt an updater already performing a check or install.
+		_ = exec.CommandContext(ctx, "/bin/launchctl", "kickstart", fmt.Sprintf("gui/%d/local.hub.updater", os.Getuid())).Run()
+		cancel()
+	}
+}
+
 func updateStatusText() string {
 	b, e := os.ReadFile(filepath.Join(base, "updater", "status.txt"))
 	if e != nil {
@@ -1084,6 +1112,7 @@ func main() {
 				}
 				defer close()
 				os.WriteFile(args[1], []byte(u), 0600)
+				go pollFastUpdates()
 				select {}
 			}
 			return
