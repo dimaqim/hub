@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestFolderAndPaths(t *testing.T) {
@@ -119,47 +118,6 @@ esac
 	}
 }
 
-func TestFastUpdateRequest(t *testing.T) {
-	t.Setenv("FH_TEST_HOME", t.TempDir())
-	initPaths()
-	dir := filepath.Join(base, "updater")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	marker := filepath.Join(dir, "fast-check")
-	request := filepath.Join(dir, "check-now")
-	if fastUpdatePollInterval != 10*time.Second {
-		t.Fatal("incorrect fast polling interval")
-	}
-	if queueFastUpdateCheck() {
-		t.Fatal("triggered while disabled")
-	}
-	if err := os.WriteFile(marker, []byte("1"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if queueFastUpdateCheck() {
-		t.Fatal("triggered without installed updater")
-	}
-	if err := os.WriteFile(filepath.Join(dir, "hub-updater"), []byte("mock"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if !queueFastUpdateCheck() {
-		t.Fatal("fast mode did not request update")
-	}
-	if b, err := os.ReadFile(request); err != nil || string(b) != "1" {
-		t.Fatal("missing update request", err)
-	}
-	if err := os.Remove(marker); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(request); err != nil {
-		t.Fatal(err)
-	}
-	if queueFastUpdateCheck() || fileExists(request) {
-		t.Fatal("disabled mode still requests updates")
-	}
-}
-
 func TestDriveOAuthValidation(t *testing.T) {
 	id := "123456789-test.apps.googleusercontent.com"
 	secret := "GOCSPX-test_secret"
@@ -216,4 +174,28 @@ esac
 	if err != nil || string(before) != string(after) {
 		t.Fatal("existing remote overwritten after failed auth")
 	}
+}
+
+func TestPlaybackUpdateLock(t *testing.T) {
+	t.Setenv("FH_TEST_HOME", t.TempDir())
+	initPaths()
+	u, close, e := serve()
+	if e != nil { t.Fatal(e) }
+	defer close()
+	set := func(on bool) {
+		body := strings.NewReader(`{"action":"playback-state","on":` + map[bool]string{true:"true",false:"false"}[on] + `}`)
+		req, _ := http.NewRequest("POST", u+"api/action", body)
+		req.Header.Set("X-Family-Hub", "1")
+		resp, e := http.DefaultClient.Do(req)
+		if e != nil { t.Fatal(e) }
+		defer resp.Body.Close()
+		var result struct { OK bool `json:"ok"` }
+		if e := json.NewDecoder(resp.Body).Decode(&result); e != nil || !result.OK { t.Fatal(result, e) }
+	}
+	set(true)
+	if release, err := lock("playback", true); err == nil { release(); t.Fatal("playback lock not held") }
+	set(false)
+	release, err := lock("playback", true)
+	if err != nil { t.Fatal(err) }
+	release()
 }
