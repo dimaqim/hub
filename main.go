@@ -896,7 +896,7 @@ func serve() (string, func(), error) {
 			http.Error(w, "Forbidden", 403)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 16384)
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		var data struct {
 			Action   string
 			Path     string
@@ -1159,7 +1159,6 @@ func main() {
 			return
 		case "gui":
 			if len(args) > 1 {
-				migrateAtStartup()
 				os.Remove(filepath.Join(base, "ui-idle.json"))
 				u, close, e := serve()
 				if e != nil {
@@ -1167,6 +1166,7 @@ func main() {
 				}
 				defer close()
 				os.WriteFile(args[1], []byte(u), 0600)
+				go migrateAtStartup()
 				go ensureQuietUpdater()
 				select {}
 			}
