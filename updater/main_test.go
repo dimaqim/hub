@@ -16,7 +16,7 @@ import (
 )
 
 func TestCheckInterval(t *testing.T) {
-	if checkInterval(false) != 20*time.Minute || checkInterval(true) != time.Minute {
+	if checkInterval(false) != 20*time.Minute || checkInterval(true) != 10*time.Second {
 		t.Fatal("unexpected update interval")
 	}
 }
@@ -69,4 +69,13 @@ func TestSignedManifest(t *testing.T) {
 	if e = verifiedFile(path, m); e == nil {
 		t.Fatal("corruption accepted")
 	}
+}
+
+func TestFastModeMarker(t *testing.T) {
+	old := dir
+	dir = t.TempDir()
+	defer func() { dir = old }()
+	if fastMode() { t.Fatal("default mode must be normal") }
+	if err := os.WriteFile(filepath.Join(dir, "fast-check"), []byte("1"), 0600); err != nil { t.Fatal(err) }
+	if !fastMode() { t.Fatal("fast mode not enabled") }
 }
