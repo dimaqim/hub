@@ -220,3 +220,61 @@ func TestMediaFolderValidation(t *testing.T) {
 		if _,e:=mediaFolderPath(p);e==nil{t.Fatalf("accepted unsafe or nonmedia folder %q",p)}
 	}
 }
+
+func TestProgressActionsDuringUpdateLock(t *testing.T) {
+	t.Setenv("FH_TEST_HOME",t.TempDir())
+	initPaths()
+	rel:="Сериалы/Сериал/Сезон 1/Серия 02.mp4"
+	file:=filepath.Join(library,rel)
+	if e:=os.MkdirAll(filepath.Dir(file),0700);e!=nil{t.Fatal(e)}
+	if e:=os.WriteFile(file,[]byte("video"),0600);e!=nil{t.Fatal(e)}
+	u,close,e:=serve()
+	if e!=nil{t.Fatal(e)}
+	defer close()
+	release,e:=lock("update-apply",true)
+	if e!=nil{t.Fatal(e)}
+	defer release()
+	call:=func(action string,pr Progress,on bool) Progress{
+		body,e:=json.Marshal(map[string]any{"action":action,"path":rel,"progress":pr,"on":on})
+		if e!=nil{t.Fatal(e)}
+		req,e:=http.NewRequest("POST",u+"api/action",strings.NewReader(string(body)))
+		if e!=nil{t.Fatal(e)}
+		req.Header.Set("X-Family-Hub","1")
+		resp,e:=http.DefaultClient.Do(req)
+		if e!=nil{t.Fatal(e)}
+		defer resp.Body.Close()
+		var result struct{OK bool `json:"ok"`; Progress Progress `json:"progress"`; Message string `json:"message"`}
+		if e=json.NewDecoder(resp.Body).Decode(&result);e!=nil||!result.OK{t.Fatal(result,e)}
+		return result.Progress
+	}
+	p:=call("progress-playback",Progress{Position:1080,Duration:3600},false)
+	if p.Done||p.Position!=1080{t.Fatal(p)}
+	m:=movies()
+	if len(m)!=1||m[0].Progress.Position!=1080||m[0].Progress.Done{t.Fatal(m)}
+	p=call("progress-mark",Progress{},true)
+	if !p.Done||p.Position!=3600{t.Fatal(p)}
+	p=call("progress-playback",Progress{Position:1200,Duration:3600},false)
+	if !p.Done{t.Fatal("checkpoint erased manual watched mark")}
+	m=movies()
+	if len(m)!=1||!m[0].Progress.Done||m[0].Path!=rel{t.Fatal(m)}
+	p=call("progress-mark",Progress{},false)
+	if p.Done||p.Position!=0{t.Fatal(p)}
+	// Closing and reopening the application reads the durable state.
+	if got:=progressMap()[rel];got.Done||got.Position!=0{t.Fatal(got)}
+	p=call("progress-playback",Progress{Position:1500,Duration:3600},false)
+	if got:=progressMap()[rel];got.Position!=1500||got.Done{t.Fatal(got)}
+}
+
+func TestThumbnailRejectsUnsafePaths(t *testing.T){
+	t.Setenv("FH_TEST_HOME",t.TempDir())
+	initPaths()
+	u,close,e:=serve()
+	if e!=nil{t.Fatal(e)}
+	defer close()
+	for _,path:=range []string{"../outside.mp4","missing.mp4","notes.txt"}{
+		resp,e:=http.Get(u+"thumbnail?path="+path)
+		if e!=nil{t.Fatal(e)}
+		resp.Body.Close()
+		if resp.StatusCode!=404{t.Fatalf("%s: %d",path,resp.StatusCode)}
+	}
+}
