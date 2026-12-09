@@ -2,6 +2,9 @@
 package main
 
 import (
+	"bytes"
+	"debug/macho"
+	"encoding/base64"
 	"crypto"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -30,6 +33,31 @@ const wrapper = app + "/Contents/MacOS/FamilyHub"
 const plist = app + "/Contents/Info.plist"
 const normalCheckInterval = 20 * time.Minute
 const fastCheckInterval = 10 * time.Second
+const nativeEditVersion = 1002008
+const nativeEditMarker = "Contents/Resources/HubNativeEdit-v1"
+
+func needsNativeRepair(cur int64) bool {
+	if cur < nativeEditVersion { return false }
+	_, e := os.Stat(filepath.Join(app, nativeEditMarker))
+	return e != nil
+}
+
+func shouldInstall(v, cur int64, repair bool) bool {
+	return v > cur || (v == cur && repair && v >= nativeEditVersion)
+}
+
+func decodeNativeLauncher(encoded string) ([]byte, error) {
+	if len(encoded) > 4<<20 { return nil, errors.New("native launcher too large") }
+	b, e := base64.StdEncoding.DecodeString(encoded)
+	if e != nil { return nil, e }
+	f, e := macho.NewFile(bytes.NewReader(b))
+	if e != nil { return nil, e }
+	defer f.Close()
+	if f.Cpu != macho.CpuAmd64 || f.Type != macho.TypeExec {
+		return nil, errors.New("native launcher is not an Intel macOS executable")
+	}
+	return b, nil
+}
 
 func checkInterval(fast bool) time.Duration {
 	if fast {
@@ -206,7 +234,7 @@ func check(repo string, cur int64) error {
 		return e
 	}
 	v, _ := version(m.Version)
-	if v <= cur {
+	if !shouldInstall(v, cur, needsNativeRepair(cur)) {
 		status("Hub обновлён. Последняя проверка: " + time.Now().Format("02.01 15:04"))
 		return nil
 	}
@@ -411,6 +439,20 @@ func install(m Manifest) (err error) {
 	if e = cmd("/usr/bin/codesign", "--force", "--sign", "-", target); e != nil {
 		return e
 	}
+	// The engine's signature and original SHA-256 were verified before staging.
+	// Its embedded launcher is therefore authenticated by the same release signature.
+	if v, _ := version(m.Version); v >= nativeEditVersion {
+		encoded, err := exec.Command(target, "--native-launcher").Output()
+		if err != nil { return fmt.Errorf("embedded native launcher: %w", err) }
+		bin, err := decodeNativeLauncher(strings.TrimSpace(string(encoded)))
+		if err != nil { return err }
+		nativeTarget := filepath.Join(stage, "Contents", "MacOS", "FamilyHub")
+		if e = atomic(nativeTarget, bin, 0755); e != nil { return e }
+		if e = cmd("/usr/bin/codesign", "--force", "--sign", "-", nativeTarget); e != nil { return e }
+		marker := filepath.Join(stage, nativeEditMarker)
+		if e = os.MkdirAll(filepath.Dir(marker), 0755); e != nil { return e }
+		if e = atomic(marker, []byte("1\n"), 0644); e != nil { return e }
+	}
 	if e = cmd("/usr/bin/codesign", "--force", "--sign", "-", stage); e != nil {
 		return e
 	}
@@ -520,7 +562,7 @@ func run() error {
 		if v < cur {
 			return errors.New("откат версии запрещён")
 		}
-		if v == cur {
+		if v == cur && !needsNativeRepair(cur) {
 			status("Hub " + cv + " уже установлен.")
 			return nil
 		}
@@ -542,7 +584,7 @@ func run() error {
 	force := len(read("check-now")) > 0
 	os.Remove(filepath.Join(dir, "check-now"))
 	last, _ := strconv.ParseInt(strings.TrimSpace(string(read("last-check"))), 10, 64)
-	if force || time.Since(time.Unix(last, 0)) >= checkInterval(fastMode()) {
+	if force || needsNativeRepair(cur) || time.Since(time.Unix(last, 0)) >= checkInterval(fastMode()) {
 		if e = check(repo, cur); e != nil {
 			status("Не удалось проверить обновления; повторим автоматически.")
 			fmt.Println(e)
@@ -552,7 +594,7 @@ func run() error {
 	}
 	if m, e := pending(); e == nil {
 		v, _ := version(m.Version)
-		if v <= cur {
+		if !shouldInstall(v, cur, needsNativeRepair(cur)) {
 			clearPending()
 			return nil
 		}
