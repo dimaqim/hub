@@ -47,7 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build
-          xcrun clang -arch x86_64 -mmacosx-version-min=12.0 -fobjc-arc -framework Cocoa -framework WebKit native/launcher.m -o build/FamilyHub
+          xcrun clang -arch x86_64 -mmacosx-version-min=12.0 -fobjc-arc -framework Cocoa -framework WebKit -framework AVFoundation -framework CoreMedia -framework CoreGraphics native/launcher.m -o build/FamilyHub
           lipo build/FamilyHub -verify_arch x86_64
           # Embed the launcher in the engine before the entire engine is signed.
           launcher=$(base64 < build/FamilyHub | tr -d '\r\n')
