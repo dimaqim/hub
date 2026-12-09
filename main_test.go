@@ -199,3 +199,24 @@ func TestPlaybackUpdateLock(t *testing.T) {
 	if err != nil { t.Fatal(err) }
 	release()
 }
+
+func TestIINAArgs(t *testing.T) {
+	args := iinaArgs("/tmp/Мой фильм.mkv","/tmp/test.sock",Progress{Position:12.5})
+	want := []string{"--no-stdin","--mpv-input-ipc-server=/tmp/test.sock","--mpv-save-position-on-quit=yes","--mpv-start=12.500","/tmp/Мой фильм.mkv"}
+	if strings.Join(args,"|") != strings.Join(want,"|") { t.Fatal(args) }
+	if strings.Contains(strings.Join(iinaArgs("/tmp/test.mkv","/tmp/test.sock",Progress{Position:12.5,Done:true}),"|"),"--mpv-start=") { t.Fatal("completed movie starts at old position") }
+}
+func TestMediaFolderValidation(t *testing.T) {
+	t.Setenv("FH_TEST_HOME",t.TempDir())
+	initPaths()
+	folder := filepath.Join(library,"Series","Season 1")
+	if e:=os.MkdirAll(folder,0700);e!=nil{t.Fatal(e)}
+	if e:=os.WriteFile(filepath.Join(folder,"Episode 1.mkv"),[]byte("media"),0600);e!=nil{t.Fatal(e)}
+	if got,e:=mediaFolderPath("Series");e!=nil||got!=filepath.Join(library,"Series"){t.Fatal(got,e)}
+	if got,e:=mediaFolderPath("Series/Season 1");e!=nil||got!=folder{t.Fatal(got,e)}
+	if e:=os.MkdirAll(filepath.Join(library,"Empty"),0700);e!=nil{t.Fatal(e)}
+	if e:=os.Symlink(folder,filepath.Join(library,"Link"));e!=nil{t.Fatal(e)}
+	for _,p:=range []string{"",".","..","/tmp","Empty","Link","Series/Season 1/Episode 1.mkv"}{
+		if _,e:=mediaFolderPath(p);e==nil{t.Fatalf("accepted unsafe or nonmedia folder %q",p)}
+	}
+}
