@@ -12,7 +12,14 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
+
+func TestCheckInterval(t *testing.T) {
+	if checkInterval(false) != 20*time.Minute || checkInterval(true) != time.Minute {
+		t.Fatal("unexpected update interval")
+	}
+}
 
 func TestVersion(t *testing.T) {
 	a, e := version("1.10.0")
