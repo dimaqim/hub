@@ -39,7 +39,7 @@ chmod 700 "$DIR/hub-updater.new"
 TMP="$(mktemp "$HOME/Library/LaunchAgents/.hub-updater.XXXXXX")"
 trap 'rm -f "$TMP"' EXIT
 printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict/></plist>' > "$TMP"
-/usr/libexec/PlistBuddy -c 'Add :Label string local.hub.updater' -c 'Add :ProgramArguments array' -c "Add :ProgramArguments:0 string $DIR/hub-updater" -c 'Add :RunAtLoad bool true' -c 'Add :StartInterval integer 60' -c "Add :StandardOutPath string $DIR/updater.log" -c "Add :StandardErrorPath string $DIR/updater.log" "$TMP"
+/usr/libexec/PlistBuddy -c 'Add :Label string local.hub.updater' -c 'Add :ProgramArguments array' -c "Add :ProgramArguments:0 string $DIR/hub-updater" -c 'Add :RunAtLoad bool true' -c 'Add :StartInterval integer 10' -c "Add :StandardOutPath string $DIR/updater.log" -c "Add :StandardErrorPath string $DIR/updater.log" "$TMP"
 /usr/bin/plutil -lint "$TMP"
 /bin/mv "$TMP" "$AGENT"
 /bin/launchctl bootstrap "$DOMAIN" "$AGENT"
