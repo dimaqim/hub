@@ -32,7 +32,7 @@ import (
 
 //go:embed index.html
 var page []byte
-var buildVersion = "1.2.3"
+var buildVersion = "1.2.4"
 var home, base, library string
 var httpClient = &http.Client{Timeout: 10 * time.Minute}
 var allowed = map[string]bool{".mp4": true, ".m4v": true, ".mov": true, ".mkv": true, ".avi": true, ".webm": true, ".mpg": true, ".mpeg": true, ".ts": true, ".srt": true, ".ass": true, ".ssa": true, ".vtt": true}
@@ -250,7 +250,20 @@ func folderID(s string) (string, error) {
 	}
 	return "", errors.New("Вставьте ссылку на папку Google Drive или её ID")
 }
-func setup(s Settings) error {
+var oauthClientIDRE = regexp.MustCompile(`^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$`)
+var oauthClientSecretRE = regexp.MustCompile(`^[A-Za-z0-9_-]{8,512}$`)
+
+func validateDriveOAuth(id, secret string) error {
+	if len(id) > 512 || !oauthClientIDRE.MatchString(id) || !oauthClientSecretRE.MatchString(secret) {
+		return errors.New("Введите Client ID и Client Secret собственного OAuth-клиента Google (Desktop app).")
+	}
+	return nil
+}
+
+func setup(s Settings, clientID, clientSecret string) error {
+	if e := validateDriveOAuth(clientID, clientSecret); e != nil {
+		return e
+	}
 	u, e := lock("worker", true)
 	if e != nil {
 		return errors.New("Дождитесь окончания текущей загрузки")
@@ -271,14 +284,22 @@ func setup(s Settings) error {
 	tempConf := filepath.Join(base, "rclone-setup.conf")
 	os.Remove(tempConf)
 	defer os.Remove(tempConf)
-	c := exec.CommandContext(ctx, rclone(), "--config", tempConf, "config", "create", "family", "drive", "scope", "drive.readonly", "root_folder_id", id, "config_is_local", "true")
+	c := exec.CommandContext(ctx, rclone(), "--config", tempConf, "config", "create", "family", "drive", "scope", "drive.readonly", "root_folder_id", id, "client_id", clientID, "client_secret", clientSecret, "config_is_local", "true")
 	c.Stdin = strings.NewReader("\n")
+	// rclone output can include OAuth credentials; do not log it or expose it in the UI.
 	out, e := c.CombinedOutput()
 	if e != nil {
-		_ = out
-		return errors.New("Не удалось авторизовать Google Drive. Проверьте доступ и повторите настройку.")
+		if bytes.Contains(out, []byte("rate_limit_exceeded")) {
+			return errors.New("Google ограничил частоту авторизации OAuth-клиента. Проверьте, что используете собственный Client ID, и повторите позже.")
+		}
+		if ctx.Err() != nil {
+			return errors.New("Время авторизации истекло. Закройте вкладку Google и повторите подключение.")
+		}
+		return errors.New("Не удалось авторизовать Google Drive. Проверьте OAuth-клиент, доступ и вход в браузере.")
 	}
-	os.Chmod(tempConf, 0600)
+	if e = os.Chmod(tempConf, 0600); e != nil {
+		return e
+	}
 	check := exec.CommandContext(ctx, rclone(), "--config", tempConf, "lsjson", "family:", "--max-depth", "1")
 	if e = check.Run(); e != nil {
 		return errors.New("Не удалось прочитать папку. Проверьте права Google Drive.")
@@ -864,6 +885,8 @@ func serve() (string, func(), error) {
 			Folder   string
 			Token    string
 			Chat     string
+			ClientID string
+			ClientSecret string
 			Progress Progress
 			On       bool
 		}
@@ -922,7 +945,15 @@ func serve() (string, func(), error) {
 			}
 			result(w, os.WriteFile(filepath.Join(base, "updater", "check-now"), []byte("1"), 0600))
 			go exec.Command("/bin/launchctl", "kickstart", fmt.Sprintf("gui/%d/local.hub.updater", os.Getuid())).Run()
+		case "drive-console":
+			result(w, open("https://console.cloud.google.com/auth/clients"))
 		case "setup":
+			data.ClientID = strings.TrimSpace(data.ClientID)
+			data.ClientSecret = strings.TrimSpace(data.ClientSecret)
+			if e := validateDriveOAuth(data.ClientID, data.ClientSecret); e != nil {
+				result(w, e)
+				return
+			}
 			if _, e := folderID(data.Folder); e != nil {
 				result(w, e)
 				return
@@ -933,7 +964,7 @@ func serve() (string, func(), error) {
 			}
 			go func() {
 				defer mutex.Unlock()
-				if e := setup(Settings{Folder: data.Folder}); e != nil {
+				if e := setup(Settings{Folder: data.Folder}, data.ClientID, data.ClientSecret); e != nil {
 					stat(Status{State: "error", Message: e.Error()})
 				}
 			}()
