@@ -32,7 +32,7 @@ import (
 
 //go:embed index.html
 var page []byte
-var buildVersion = "1.2.12"
+var buildVersion = "1.2.13"
 var nativeLauncherB64 string // populated only by the signed release build
 var home, base, library, legacyLibrary string
 var httpClient = &http.Client{Timeout: 10 * time.Minute}
@@ -641,18 +641,37 @@ func progressMap() map[string]Progress {
 	return m
 }
 func saveProgress(path string, p Progress) error {
+	_,e := storeProgress(path,p,"progress",false)
+	return e
+}
+
+// All progress mutations are serialized separately from the updater. The
+// update service replaces the app bundle, not this application-support data.
+func storeProgress(path string, p Progress, action string, on bool) (Progress,error) {
 	u, e := lock("progress", false)
 	if e != nil {
-		return e
+		return Progress{},e
 	}
 	defer u()
 	m := progressMap()
-	p.Updated = time.Now().Unix()
-	if p.Duration > 0 && p.Position >= p.Duration*0.95 {
+	old := m[path]
+	switch action {
+	case "progress-mark":
+		p = old
+		p.Done = on
+		if on && p.Duration > 0 { p.Position = p.Duration }
+		if !on { p.Position = 0 }
+	case "progress-playback":
+		if old.Done { p.Done = true }
+		if p.Duration <= 0 { p.Duration = old.Duration }
+	}
+	if action != "progress-mark" && p.Duration > 0 && p.Position >= p.Duration*0.95 {
 		p.Done = true
 	}
+	if p.Duration > 0 && p.Position > p.Duration { p.Position = p.Duration }
+	p.Updated = time.Now().Unix()
 	m[path] = p
-	return write("progress.json", m)
+	return p,write("progress.json", m)
 }
 
 type Media struct {
@@ -903,6 +922,10 @@ func serve() (string, func(), error) {
 			jsonOut(w, map[string]any{"ok":true,"apps":apps})
 			return
 		}
+		if route == "thumbnail" && r.Method == "GET" {
+			serveThumbnail(w,r)
+			return
+		}
 		if route == "media" && r.Method == "GET" {
 			p, e := safePath(r.URL.Query().Get("path"))
 			if e != nil || !video[strings.ToLower(filepath.Ext(p))] {
@@ -937,7 +960,20 @@ func serve() (string, func(), error) {
 			http.NotFound(w, r)
 			return
 		}
-		// All actions are excluded while an update is being installed.
+		// Progress survives app-bundle replacement. Do not lose a mark or a
+		// playback checkpoint when the updater briefly holds update-apply.
+		if data.Action == "progress" || data.Action == "progress-playback" || data.Action == "progress-mark" {
+			p,e := safePath(data.Path)
+			if e != nil || !fileExists(p) || !video[strings.ToLower(filepath.Ext(p))] || data.Progress.Position < 0 || data.Progress.Duration < 0 {
+				result(w,errors.New("Некорректный файл или прогресс"))
+				return
+			}
+			saved,e := storeProgress(data.Path,data.Progress,data.Action,data.On)
+			if e != nil { result(w,e);return }
+			jsonOut(w,map[string]any{"ok":true,"progress":saved})
+			return
+		}
+		// Other actions are excluded while an update is being installed.
 		unlockUpdate, err := lock("update-apply", true)
 		if err != nil {
 			result(w, errors.New("Устанавливается обновление Hub"))
@@ -1095,13 +1131,6 @@ func serve() (string, func(), error) {
 			result(w, open(library))
 		case "login-items":
 			result(w, open("x-apple.systempreferences:com.apple.preference.users"))
-		case "progress":
-			p, e := safePath(data.Path)
-			if e != nil || !fileExists(p) || data.Progress.Position < 0 || data.Progress.Duration < 0 {
-				result(w, errors.New("Некорректный файл или прогресс"))
-				return
-			}
-			result(w, saveProgress(data.Path, data.Progress))
 		case "external":
 			if iinaBundle() == "" {
 				result(w, errors.New("Сначала установите IINA"))
