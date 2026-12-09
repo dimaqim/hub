@@ -35,8 +35,8 @@ chmod 700 "$DIR/hub-updater.new"
 /usr/bin/codesign --verify --strict "$DIR/hub-updater.new"
 /bin/mv -f "$DIR/hub-updater.new" "$DIR/hub-updater"
 "$DIR/hub-updater" --install-local "$ROOT"
-printf '%s\n' '1.2.7' > "$DIR/quiet-updater-v1.2.7"
-chmod 600 "$DIR/quiet-updater-v1.2.7"
+printf '%s\n' '1.2.8' > "$DIR/quiet-updater-v1.2.8"
+chmod 600 "$DIR/quiet-updater-v1.2.8"
 # Generate a plist using PlistBuddy rather than interpolating unescaped XML paths.
 TMP="$(mktemp "$HOME/Library/LaunchAgents/.hub-updater.XXXXXX")"
 trap 'rm -f "$TMP"' EXIT
