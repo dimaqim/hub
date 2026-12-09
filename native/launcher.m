@@ -245,6 +245,13 @@ int main(int argc, const char *argv[]){ @autoreleasepool {
          if(!event.isARepeat) [view evaluateJavaScript:@"window.hubTogglePlayback && window.hubTogglePlayback()" completionHandler:nil];
          return nil;
      }
+     if(delegate.playerActive && event.window==win && event.keyCode>=123 && event.keyCode<=126 &&
+        !(event.modifierFlags & (NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption|NSEventModifierFlagShift))){
+         NSString *key=event.keyCode==123?@"ArrowLeft":event.keyCode==124?@"ArrowRight":event.keyCode==125?@"ArrowDown":@"ArrowUp";
+         NSString *js=[NSString stringWithFormat:@"window.hubPlayerArrow && window.hubPlayerArrow('%@')",key];
+         [view evaluateJavaScript:js completionHandler:nil];
+         return nil;
+     }
      if(event.keyCode==53 && delegate.playerFullscreen && event.window==win && !delegate.fullscreenTransition){
          delegate.playerFullscreen=NO;
          if(win.styleMask & NSWindowStyleMaskFullScreen){delegate.fullscreenTransition=YES; [win toggleFullScreen:nil];}
