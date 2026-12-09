@@ -28,7 +28,15 @@ const app = "/Applications/Family Hub.app"
 const engine = app + "/Contents/MacOS/familyhub-engine"
 const wrapper = app + "/Contents/MacOS/FamilyHub"
 const plist = app + "/Contents/Info.plist"
-const checkInterval = 10 * time.Hour
+const normalCheckInterval = 20 * time.Minute
+const fastCheckInterval = time.Minute
+
+func checkInterval(fast bool) time.Duration {
+	if fast {
+		return fastCheckInterval
+	}
+	return normalCheckInterval
+}
 
 var home, base, dir string
 var client = &http.Client{Timeout: 5 * time.Minute}
@@ -506,7 +514,7 @@ func run() error {
 	force := len(read("check-now")) > 0
 	os.Remove(filepath.Join(dir, "check-now"))
 	last, _ := strconv.ParseInt(strings.TrimSpace(string(read("last-check"))), 10, 64)
-	if force || time.Since(time.Unix(last, 0)) >= checkInterval {
+	if force || time.Since(time.Unix(last, 0)) >= checkInterval(strings.TrimSpace(string(read("fast-check"))) == "1") {
 		if e = check(repo, cur); e != nil {
 			status("Не удалось проверить обновления; повторим автоматически.")
 			fmt.Println(e)
