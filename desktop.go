@@ -87,23 +87,15 @@ func mediaFolderPath(rel string) (string,error) {
 	if e != nil { return "",e }
 	if p == library { return "",errors.New("Нельзя удалить корневую папку фильмов") }
 	if e = checkDirectoryRoot(p); e != nil { return "",e }
-	found := false
-	e = filepath.WalkDir(p,func(path string,d os.DirEntry,err error) error {
-		if err != nil { return err }
-		if d.Type().IsRegular() && video[strings.ToLower(filepath.Ext(path))] && !strings.HasPrefix(d.Name(),".familyhub-") { found=true }
-		return nil
-	})
-	if e != nil { return "",e }
-	if !found { return "",errors.New("В папке нет фильмов") }
+	for _,part := range strings.Split(rel,"/") {
+		if strings.HasPrefix(part,".") { return "",errors.New("Скрытые папки недоступны") }
+	}
 	return p,nil
 }
 func trashMediaFolder(rel string) error {
 	p,e := mediaFolderPath(rel)
 	if e != nil { return e }
+	// Trash exactly the selected folder; never remove any ancestor or sibling.
 	_,e = desktopHelper("trash",p)
-	if e != nil { return e }
-	for parent := filepath.Dir(p); parent != library && strings.HasPrefix(parent,library+string(filepath.Separator)); parent=filepath.Dir(parent) {
-		if e = os.Remove(parent); e != nil { break }
-	}
-	return nil
+	return e
 }
