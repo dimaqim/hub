@@ -79,3 +79,17 @@ func TestFastModeMarker(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "fast-check"), []byte("1"), 0600); err != nil { t.Fatal(err) }
 	if !fastMode() { t.Fatal("fast mode not enabled") }
 }
+
+func TestNativeRepairVersionGate(t *testing.T) {
+	for _, c := range []struct{v,cur int64; repair,want bool}{
+		{1002008,1002007,false,true},
+		{1002008,1002008,true,true},
+		{1002008,1002008,false,false},
+		{1002007,1002008,true,false},
+		{1002007,1002007,true,false},
+	} {
+		if shouldInstall(c.v,c.cur,c.repair) != c.want { t.Fatalf("unexpected install decision: %+v",c) }
+	}
+	if _, e := decodeNativeLauncher("not-base64"); e == nil { t.Fatal("accepted invalid base64") }
+	if _, e := decodeNativeLauncher("YWJj"); e == nil { t.Fatal("accepted non-Mach-O executable") }
+}
