@@ -32,7 +32,7 @@ import (
 
 //go:embed index.html
 var page []byte
-var buildVersion = "1.2.14"
+var buildVersion = "1.2.15"
 var nativeLauncherB64 string // populated only by the signed release build
 var home, base, library, legacyLibrary string
 var httpClient = &http.Client{Timeout: 10 * time.Minute}
@@ -74,6 +74,7 @@ type Status struct {
 	Total   int    `json:"total"`
 	Last    string `json:"last"`
 	Percent int    `json:"percent"`
+	Updated int64 `json:"updated,omitempty"`
 }
 
 func initPaths() {
@@ -142,7 +143,7 @@ func config() Settings {
 	}
 	return s
 }
-func stat(s Status)            { s.Last = time.Now().Format("02.01.2006 15:04"); write("status.json", s) }
+func stat(s Status) { s.Last = time.Now().Format("02.01.2006 15:04"); s.Updated=time.Now().Unix(); _=write("status.json",s) }
 func fileExists(p string) bool { f, e := os.Stat(p); return e == nil && !f.IsDir() }
 func rclone() string           { return filepath.Join(base, "bin", "rclone") }
 func conf() string             { return filepath.Join(base, "rclone.conf") }
@@ -413,13 +414,19 @@ func flush(m map[string]Delivery, s Settings) {
 		write("deliveries.json", m)
 	}
 }
+var manualWorker bool
 func worker() error {
-	u, e := lock("worker", true)
+	u, e := lock("worker", !manualWorker)
 	if e != nil {
 		return nil
 	}
 	defer u()
-	if e = migrateLegacyLibrary(); e != nil { return e }
+	stat(Status{State:"checking",Message:"Проверяем новые фильмы…"})
+	migrationWarning := ""
+	if e = migrateLegacyLibrary(); e != nil {
+		// A conflict in the obsolete folder must not stop new deliveries.
+		migrationWarning = " Старые фильмы не перенесены: "+e.Error()
+	}
 	s := config()
 	filepath.WalkDir(library, func(p string, d os.DirEntry, e error) error {
 		if e == nil && !d.IsDir() && strings.HasPrefix(d.Name(), ".familyhub-part-") {
@@ -428,8 +435,7 @@ func worker() error {
 		return nil
 	})
 	if !fileExists(conf()) || !fileExists(rclone()) {
-		stat(Status{State: "idle", Message: "Подключите Google Drive в настройках"})
-		return nil
+		return errors.New("Подключите Google Drive в настройках или проверьте установку Rclone")
 	}
 	ledger := map[string]Delivery{}
 	if e = read("deliveries.json", &ledger); e != nil && !os.IsNotExist(e) {
@@ -438,14 +444,14 @@ func worker() error {
 	if ledger == nil {
 		ledger = map[string]Delivery{}
 	}
-	flush(ledger, s)
 	stat(Status{State: "checking", Message: "Проверяем новые фильмы…"})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 	defer cancel()
-	b, e := cmd(ctx, "lsjson", "family:", "-R", "--files-only", "--hash", "--drive-skip-gdocs", "--contimeout", "15s", "--timeout", "60s").Output()
-	if e != nil {
-		return errors.New("Не удалось проверить Google Drive. Проверьте интернет или авторизацию.")
-	}
+	var scanErr bytes.Buffer
+	scan := cmd(ctx,"lsjson","family:","-R","--files-only","--hash","--drive-skip-gdocs","--contimeout","15s","--timeout","60s")
+	scan.Stderr=&scanErr
+	b,e:=scan.Output()
+	if e!=nil { return driveFailure("Не удалось проверить Google Drive",scanErr.String()) }
 	var files []RemoteFile
 	if e = json.Unmarshal(b, &files); e != nil {
 		return e
@@ -465,10 +471,12 @@ func worker() error {
 	}
 	failed := 0
 	completed := 0
+	firstFailure := ""
+	noteFailure := func(message string){ failed++; if firstFailure=="" {firstFailure=message} }
 	for i, f := range todo {
 		rel, er := localMediaRel(f.Path)
 		if er != nil || counts[rel] > 1 {
-			failed++
+			noteFailure("Совпадающие или недопустимые имена: "+f.Path)
 			continue
 		}
 		target, e := safePath(rel)
@@ -478,18 +486,18 @@ func worker() error {
 		}
 		h := hashOf(f)
 		if h == "" {
-			failed++
+			noteFailure("Google Drive не предоставил MD5 для "+f.Path)
 			continue
 		}
 		if fileExists(target) {
 			fi, _ := os.Stat(target)
-			if fi.Size() != f.Size {
-				failed++
+			if fi == nil || fi.Size() != f.Size {
+				noteFailure("Локальный файл с таким именем имеет другой размер: "+f.Path)
 				continue
 			}
 			got, e := digest(target)
 			if e != nil || got != h {
-				failed++
+				noteFailure("Локальный файл отличается от Google Drive: "+f.Path)
 				continue
 			}
 		} else {
@@ -510,9 +518,11 @@ func worker() error {
 			os.Remove(name)
 			stat(Status{State: "downloading", Message: "Скачиваем фильмы", File: f.Path, Current: i + 1, Total: len(todo), Percent: 0})
 			c := cmd(ctx, "copyto", "family:"+f.Path, name, "--checksum", "--inplace", "--transfers", "1", "--checkers", "2", "--retries", "3", "--low-level-retries", "5", "--multi-thread-streams", "0", "--contimeout", "15s", "--timeout", "60s")
+			var copyErr bytes.Buffer
+			c.Stderr=&copyErr
 			if e = c.Start(); e != nil {
 				os.Remove(name)
-				failed++
+				noteFailure("Не удалось запустить загрузку: "+f.Path)
 				continue
 			}
 			done := make(chan error, 1)
@@ -536,7 +546,7 @@ func worker() error {
 			t.Stop()
 			if e != nil {
 				os.Remove(name)
-				failed++
+				noteFailure(driveFailure("Не удалось скачать "+f.Path,copyErr.String()).Error())
 				continue
 			}
 			fi, er := os.Stat(name)
@@ -568,15 +578,43 @@ func worker() error {
 			return e
 		}
 		completed++
-		flush(ledger, s)
 	}
 	msg := fmt.Sprintf("Новых файлов: %d. Скачано: %d.", len(todo), completed)
 	state := "idle"
 	if failed > 0 {
 		state = "error"
-		msg += fmt.Sprintf(" Не удалось обработать: %d (проверьте дубликаты имён, хеши или соединение).", failed)
+		msg += fmt.Sprintf(" Не удалось обработать: %d. %s", failed,firstFailure)
+		if firstFailure=="" {msg+=" Проверьте место на диске и права доступа."}
 	}
-	stat(Status{State: state, Message: msg})
+	stat(Status{State: state, Message: msg+migrationWarning,Current:completed,Total:len(todo),Percent:100})
+	// Notification failures must not delay the scan or each file download.
+	flush(ledger,s)
+	return nil
+}
+func driveFailure(prefix,detail string) error {
+	d:=strings.ToLower(detail)
+	switch {
+	case strings.Contains(d,"invalid_grant"),strings.Contains(d,"invalid_token"),strings.Contains(d,"unauthorized"),strings.Contains(d,"401"):
+		return errors.New(prefix+": требуется повторная авторизация Google Drive.")
+	case strings.Contains(d,"rate_limit"),strings.Contains(d,"ratelimit"),strings.Contains(d,"quota"),strings.Contains(d,"429"):
+		return errors.New(prefix+": Google ограничил число запросов или превышена квота.")
+	case strings.Contains(d,"403"),strings.Contains(d,"permission denied"),strings.Contains(d,"forbidden"):
+		return errors.New(prefix+": проверьте доступ к общей папке Google Drive.")
+	case strings.Contains(d,"timeout"),strings.Contains(d,"connection"),strings.Contains(d,"no such host"):
+		return errors.New(prefix+": проверьте подключение к интернету.")
+	default: return errors.New(prefix+". Проверьте интернет, доступ к папке и свободное место.")
+	}
+}
+func requestDownload() error {
+	if !fileExists(conf()) || !fileExists(rclone()) {return errors.New("Google Drive не подключён. Откройте настройки.")}
+	u,e:=lock("worker",true)
+	if e!=nil {return nil} // An existing worker is already scanning or downloading.
+	defer u()
+	var status Status
+	_ = read("status.json",&status)
+	if status.State=="queued" && time.Now().Unix()-status.Updated<10 {return nil}
+	stat(Status{State:"queued",Message:"Запускаем проверку Google Drive…"})
+	if e=launchDetached("worker-manual");e!=nil {stat(Status{State:"error",Message:"Не удалось запустить загрузку"});return e}
 	return nil
 }
 func runWorker() {
@@ -901,6 +939,7 @@ func appInstalled(name string) bool {
 func statusNow() Status {
 	s := Status{State: "idle", Message: "Готово к работе"}
 	read("status.json", &s)
+	if s.State == "queued" && time.Now().Unix()-s.Updated>15 {s.State="error";s.Message="Не удалось запустить проверку. Нажмите «Скачать фильмы» ещё раз."}
 	if s.State == "downloading" || s.State == "checking" || s.State == "setup" {
 		if u, e := lock("worker", true); e == nil {
 			u()
@@ -1110,7 +1149,7 @@ func serve() (string, func(), error) {
 			}()
 			result(w, nil)
 		case "download":
-			result(w, launchDetached("worker"))
+			result(w, requestDownload())
 		case "settings":
 			s := config()
 			if data.Chat != "" && !regexp.MustCompile(`^-?[0-9]+$`).MatchString(data.Chat) {
@@ -1258,7 +1297,8 @@ func main() {
 	args := os.Args[1:]
 	if len(args) > 0 {
 		switch args[0] {
-		case "worker":
+		case "worker", "worker-manual":
+			if args[0]=="worker-manual" { manualWorker=true }
 			runWorker()
 			return
 		case "play":
