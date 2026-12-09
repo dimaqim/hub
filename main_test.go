@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFolderAndPaths(t *testing.T) {
@@ -115,5 +116,46 @@ esac
 	var m map[string]Delivery
 	if e = read("deliveries.json", &m); e != nil || len(m) != 1 {
 		t.Fatal(e, m)
+	}
+}
+
+func TestFastUpdateRequest(t *testing.T) {
+	t.Setenv("FH_TEST_HOME", t.TempDir())
+	initPaths()
+	dir := filepath.Join(base, "updater")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "fast-check")
+	request := filepath.Join(dir, "check-now")
+	if fastUpdatePollInterval != 10*time.Second {
+		t.Fatal("incorrect fast polling interval")
+	}
+	if queueFastUpdateCheck() {
+		t.Fatal("triggered while disabled")
+	}
+	if err := os.WriteFile(marker, []byte("1"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if queueFastUpdateCheck() {
+		t.Fatal("triggered without installed updater")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "hub-updater"), []byte("mock"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if !queueFastUpdateCheck() {
+		t.Fatal("fast mode did not request update")
+	}
+	if b, err := os.ReadFile(request); err != nil || string(b) != "1" {
+		t.Fatal("missing update request", err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(request); err != nil {
+		t.Fatal(err)
+	}
+	if queueFastUpdateCheck() || fileExists(request) {
+		t.Fatal("disabled mode still requests updates")
 	}
 }
