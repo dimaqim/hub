@@ -32,9 +32,9 @@ import (
 
 //go:embed index.html
 var page []byte
-var buildVersion = "1.2.8"
+var buildVersion = "1.2.9"
 var nativeLauncherB64 string // populated only by the signed release build
-var home, base, library string
+var home, base, library, legacyLibrary string
 var httpClient = &http.Client{Timeout: 10 * time.Minute}
 var allowed = map[string]bool{".mp4": true, ".m4v": true, ".mov": true, ".mkv": true, ".avi": true, ".webm": true, ".mpg": true, ".mpeg": true, ".ts": true, ".srt": true, ".ass": true, ".ssa": true, ".vtt": true}
 var video = map[string]bool{".mp4": true, ".m4v": true, ".mov": true, ".mkv": true, ".avi": true, ".webm": true, ".mpg": true, ".mpeg": true, ".ts": true}
@@ -79,10 +79,12 @@ type Status struct {
 func initPaths() {
 	home, _ = os.UserHomeDir()
 	base = filepath.Join(home, "Library", "Application Support", "Family Hub")
-	library = filepath.Join(home, "Movies", "Family Hub")
+	legacyLibrary = filepath.Join(home, "Movies", "Family Hub")
+	library = filepath.Join(home, "Downloads", "Фильмы")
 	if p := os.Getenv("FH_TEST_HOME"); p != "" {
 		base = filepath.Join(p, "data")
 		library = filepath.Join(p, "movies")
+		legacyLibrary = filepath.Join(p, "legacy-movies")
 	}
 	os.MkdirAll(base, 0700)
 	os.MkdirAll(library, 0755)
@@ -317,6 +319,7 @@ func setup(s Settings, clientID, clientSecret string) error {
 	return nil
 }
 func safePath(rel string) (string, error) {
+	if e := checkDirectoryRoot(library); e != nil { return "", e }
 	if rel == "" || strings.ContainsRune(rel, 0) || filepath.IsAbs(rel) || strings.Contains(rel, "\\") {
 		return "", errors.New("Недопустимый путь")
 	}
@@ -416,6 +419,7 @@ func worker() error {
 		return nil
 	}
 	defer u()
+	if e = migrateLegacyLibrary(); e != nil { return e }
 	s := config()
 	filepath.WalkDir(library, func(p string, d os.DirEntry, e error) error {
 		if e == nil && !d.IsDir() && strings.HasPrefix(d.Name(), ".familyhub-part-") {
@@ -451,7 +455,9 @@ func worker() error {
 	counts := map[string]int{}
 	for _, f := range files {
 		if allowed[strings.ToLower(filepath.Ext(f.Path))] && f.Size >= 0 {
-			counts[f.Path]++
+			rel, er := localMediaRel(f.Path)
+			if er != nil { continue }
+			counts[rel]++
 			if !already(ledger, f) {
 				todo = append(todo, f)
 			}
@@ -460,11 +466,12 @@ func worker() error {
 	failed := 0
 	completed := 0
 	for i, f := range todo {
-		if counts[f.Path] > 1 {
+		rel, er := localMediaRel(f.Path)
+		if er != nil || counts[rel] > 1 {
 			failed++
 			continue
 		}
-		target, e := safePath(f.Path)
+		target, e := safePath(rel)
 		if e != nil {
 			failed++
 			continue
@@ -661,6 +668,7 @@ type Media struct {
 func movies() []Media {
 	m := progressMap()
 	out := []Media{}
+	if checkDirectoryRoot(library) != nil { return out }
 	filepath.WalkDir(library, func(p string, d os.DirEntry, e error) error {
 		if e != nil || d.IsDir() || d.Type()&os.ModeSymlink != 0 || !video[strings.ToLower(filepath.Ext(p))] {
 			return nil
@@ -869,6 +877,12 @@ func serve() (string, func(), error) {
 			jsonOut(w, map[string]any{"settings": s, "connected": fileExists(conf()), "status": statusNow(), "movies": movies(), "free": space(), "iina": playerCLI() != "", "rustdesk": appInstalled("RustDesk"), "telegram": appInstalled("Telegram") || appInstalled("Telegram Desktop"), "agent": fileExists(agentPath()), "updateStatus": updateStatusText(), "updateFast": fastUpdateMode()})
 			return
 		}
+		if route == "api/desktop" && r.Method == "GET" {
+			apps, e := desktopApps()
+			if e != nil { jsonOut(w, map[string]any{"ok":false,"message":e.Error()}); return }
+			jsonOut(w, map[string]any{"ok":true,"apps":apps})
+			return
+		}
 		if route == "media" && r.Method == "GET" {
 			p, e := safePath(r.URL.Query().Get("path"))
 			if e != nil || !video[strings.ToLower(filepath.Ext(p))] {
@@ -886,6 +900,7 @@ func serve() (string, func(), error) {
 		var data struct {
 			Action   string
 			Path     string
+			Paths []string
 			Folder   string
 			Token    string
 			Chat     string
@@ -1023,7 +1038,15 @@ func serve() (string, func(), error) {
 			}
 			result(w, nil)
 		case "browser":
-			result(w, open("https://www.google.com/"))
+			result(w, open("-a","Safari"))
+		case "app-control":
+			result(w, desktopControl(data.Path,data.On))
+		case "close-apps":
+			_, e := desktopHelper("quit","all")
+			result(w,e)
+		case "empty-trash":
+			if !data.On { result(w,errors.New("Подтвердите очистку корзины")); return }
+			result(w,emptySystemTrash())
 		case "telegram":
 			if appInstalled("Telegram") {
 				result(w, open("-a", "Telegram"))
@@ -1068,21 +1091,28 @@ func serve() (string, func(), error) {
 				return
 			}
 			result(w, launchDetached("play", data.Path))
-		case "trash":
-			p, e := safePath(data.Path)
-			if e != nil || !fileExists(p) || !video[strings.ToLower(filepath.Ext(p))] {
-				result(w, errors.New("Фильм не найден"))
-				return
+		case "trash", "trash-many":
+			if !data.On { result(w,errors.New("Подтвердите перемещение в корзину")); return }
+			paths := data.Paths
+			if data.Action == "trash" { paths = []string{data.Path} }
+			if len(paths) == 0 || len(paths) > 200 { result(w,errors.New("Выберите от 1 до 200 фильмов")); return }
+			workerRelease,e := lock("worker",true)
+			if e != nil { result(w,errors.New("Дождитесь окончания загрузки")); return }
+			defer workerRelease()
+			playRelease,e := lock("playback",true)
+			if e != nil { result(w,errors.New("Закройте видеоплеер")); return }
+			defer playRelease()
+			seen := map[string]bool{}
+			for _,p := range paths {
+				if seen[p] { continue }
+				seen[p] = true
+				target,e := safePath(p)
+				if e != nil || !fileExists(target) || !video[strings.ToLower(filepath.Ext(p))] { result(w,errors.New("Фильм не найден")); return }
 			}
-			if runtime.GOOS != "darwin" {
-				result(w, errors.New("Только macOS"))
-				return
+			for p := range seen {
+				if e = trashMedia(p); e != nil { result(w,e); return }
 			}
-			dest := filepath.Join(home, ".Trash", filepath.Base(p))
-			if _, e = os.Stat(dest); e == nil {
-				dest = filepath.Join(home, ".Trash", fmt.Sprintf("%d-%s", time.Now().UnixNano(), filepath.Base(p)))
-			}
-			result(w, os.Rename(p, dest))
+			result(w,nil)
 		default:
 			result(w, errors.New("Неизвестная команда"))
 		}
@@ -1129,6 +1159,7 @@ func main() {
 			return
 		case "gui":
 			if len(args) > 1 {
+				migrateAtStartup()
 				os.Remove(filepath.Join(base, "ui-idle.json"))
 				u, close, e := serve()
 				if e != nil {
@@ -1141,6 +1172,7 @@ func main() {
 			}
 			return
 		case "preview":
+			migrateAtStartup()
 			u, _, e := serve()
 			if e != nil {
 				panic(e)
