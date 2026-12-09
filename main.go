@@ -607,12 +607,17 @@ func driveFailure(prefix,detail string) error {
 }
 func requestDownload() error {
 	if !fileExists(conf()) || !fileExists(rclone()) {return errors.New("Google Drive не подключён. Откройте настройки.")}
-	u,e:=lock("worker",true)
-	if e!=nil {return nil} // An existing worker is already scanning or downloading.
-	defer u()
 	var status Status
 	_ = read("status.json",&status)
-	if status.State=="queued" && time.Now().Unix()-status.Updated<10 {return nil}
+	u,e:=lock("worker",true)
+	if e==nil {defer u()} else {
+		if !errors.Is(e,syscall.EWOULDBLOCK) && !errors.Is(e,syscall.EAGAIN) {return e}
+		// An active transfer already serves this request. A startup migration
+		// or post-download notification may hold the lock without doing a scan;
+		// queue a manual worker rather than silently dropping the click.
+		if status.State=="checking" || status.State=="downloading" || status.State=="setup" {return nil}
+	}
+	if status.State=="queued" && time.Now().Unix()-status.Updated<15 {return nil}
 	stat(Status{State:"queued",Message:"Запускаем проверку Google Drive…"})
 	if e=launchDetached("worker-manual");e!=nil {stat(Status{State:"error",Message:"Не удалось запустить загрузку"});return e}
 	return nil
@@ -939,11 +944,13 @@ func appInstalled(name string) bool {
 func statusNow() Status {
 	s := Status{State: "idle", Message: "Готово к работе"}
 	read("status.json", &s)
-	if s.State == "queued" && time.Now().Unix()-s.Updated>15 {s.State="error";s.Message="Не удалось запустить проверку. Нажмите «Скачать фильмы» ещё раз."}
+	if s.State == "queued" && time.Now().Unix()-s.Updated>15 {
+		if u,e:=lock("worker",true);e==nil {u();s.State="error";s.Message="Не удалось запустить проверку. Нажмите «Скачать фильмы» ещё раз."}
+	}
 	if s.State == "downloading" || s.State == "checking" || s.State == "setup" {
 		if u, e := lock("worker", true); e == nil {
 			u()
-			s.State = "idle"
+			s.State = "error"
 			s.Message = "Предыдущая задача остановилась. Нажмите «Скачать фильмы»."
 		}
 	}
