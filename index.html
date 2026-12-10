@@ -279,7 +279,7 @@ function renderMovies(){
  }
  if(!view.dirs.length&&!view.files.length)list.append(elem('div','empty',filterValue==='continue'?'Здесь будут фильмы, которые вы не досмотрели.':filterValue==='done'?'Здесь будут просмотренные фильмы.':folderPath?'В этой папке пока нет подходящих видео.':'Фильмы появятся здесь после загрузки.'))
 }
-let progressQueue=Promise.resolve(),resumePending=false,closingPlayer=false,leavingPlayer=false,resumeTarget=0,resumeRequested=false,resumeTimeout,lastPosition=0,explicitSeek=false,lastCheckpointAt=0,lastCheckpointSignature='',lastCheckpointPromise=Promise.resolve(true),periodicCheckpoint=false,lastCheckpointTick=0,nativeCheckpointAt=0,lastVideoInteraction=0;
+let progressQueue=Promise.resolve(),resumePending=false,closingPlayer=false,leavingPlayer=false,resumeTarget=0,resumeRequested=false,resumeTimeout,lastPosition=0,explicitSeek=false,lastCheckpointAt=0,lastCheckpointSignature='',lastCheckpointPromise=Promise.resolve(true),periodicCheckpoint=false,lastCheckpointTick=0,nativeCheckpointAt=0,lastVideoInteraction=0,resumeVerifyUntil=0;
 function applyProgress(path,p){progressRevision++;const m=state.movies.find(x=>x.path===path);if(m)m.progress={...p};if(current&&current.path===path){current.progress={...p};updateWatchedButton()}if(screen==='library')renderMovies()}
 function writeProgress(action,path,extra){const request=async()=>{const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),4500);try{const res=await fetch('api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Family-Hub':'1'},body:JSON.stringify({action,path,...extra}),signal:controller.signal});const r=await res.json();if(!r.ok||!r.progress){if(action!=='progress-checkpoint')toast(r.message||'Не удалось сохранить просмотр');return false}applyProgress(path,r.progress);return true}catch(e){if(action!=='progress-checkpoint')toast('Не удалось сохранить просмотр');return false}finally{clearTimeout(timeout)}};const job=progressQueue.then(request,request);progressQueue=job.catch(()=>false);return job}
 async function mark(m,done){const ok=await writeProgress('progress-mark',m.path,{on:done});if(ok){toast(done?'Отмечено просмотренным':'Отметка снята');await refresh()}return ok}
@@ -290,7 +290,7 @@ function showPlayerControls(){clearTimeout(controlsTimer);document.body.classLis
 function paintTracks(){for(const id of ['seekBar','volumeBar']){const el=$(id);el.style.setProperty('--track',((Number(el.value)-Number(el.min))/(Number(el.max)-Number(el.min))*100)+'%')}}
 function updateOverlayControls(){const v=$('vid'),p=$('overlayPlay'),mute=$('muteButton'),seek=$('seekBar');p.innerHTML=icon(v.paused?'play':'pause',20);p.setAttribute('aria-label',v.paused?'Продолжить':'Пауза');mute.innerHTML=icon(v.muted||v.volume===0?'muted':'volume',20);mute.setAttribute('aria-label',v.muted?'Включить звук':'Выключить звук');if(!controlsPointerDown)$('volumeBar').value=v.muted?0:v.volume;const duration=Number.isFinite(v.duration)&&v.duration>0?v.duration:0;seek.disabled=!duration;if(!controlsPointerDown)seek.value=duration?Math.round(v.currentTime/duration*1000):0;$('playerTime').textContent=fmt(v.currentTime)+' / '+fmt(duration);paintTracks()}
 function toggleVideoMute(){const v=$('vid');if(v.volume===0){v.volume=1;v.muted=false}else v.muted=!v.muted;updateOverlayControls();showPlayerControls()}
-$('seekBar').addEventListener('input',()=>{const v=$('vid');if(!resumePending&&Number.isFinite(v.duration)&&v.duration>0){explicitSeek=Number($('seekBar').value)===0;v.currentTime=Number($('seekBar').value)*v.duration/1000;lastPosition=v.currentTime;saveVideo()}updateOverlayControls();showPlayerControls()});
+$('seekBar').addEventListener('input',()=>{const v=$('vid');if(!resumePending&&Number.isFinite(v.duration)&&v.duration>0){resumeVerifyUntil=0;explicitSeek=Number($('seekBar').value)===0;v.currentTime=Number($('seekBar').value)*v.duration/1000;lastPosition=v.currentTime;saveVideo()}updateOverlayControls();showPlayerControls()});
 
 $('volumeBar').addEventListener('input',()=>{const v=$('vid');v.volume=Number($('volumeBar').value);v.muted=false;updateOverlayControls();showPlayerControls()});
 for(const event of ['pointermove','mousemove','touchstart','wheel'])$('videoBox').addEventListener(event,()=>{controlsKeyboardFocus=false;showPlayerControls()},{passive:true});
@@ -322,7 +322,7 @@ window.hubPlayerArrow=function(key){
  if(key==='ArrowUp'||key==='ArrowDown'){
   const volume=v.muted?0:v.volume;v.volume=Math.max(0,Math.min(1,Math.round((volume+(key==='ArrowUp'?.05:-.05))*100)/100));v.muted=false;playerKeyFeedback('Громкость '+Math.round(v.volume*100)+'%');
  }else if(!resumePending&&Number.isFinite(v.duration)&&v.duration>0&&(key==='ArrowLeft'||key==='ArrowRight')){
-  const delta=key==='ArrowRight'?15:-15;explicitSeek=v.currentTime+delta<=0;v.currentTime=Math.max(0,Math.min(v.duration,v.currentTime+delta));lastPosition=v.currentTime;saveVideo();playerKeyFeedback((delta>0?'+15':'−15')+' сек · '+fmt(v.currentTime));
+  const delta=key==='ArrowRight'?15:-15;resumeVerifyUntil=0;explicitSeek=v.currentTime+delta<=0;v.currentTime=Math.max(0,Math.min(v.duration,v.currentTime+delta));lastPosition=v.currentTime;saveVideo();playerKeyFeedback((delta>0?'+15':'−15')+' сек · '+fmt(v.currentTime));
  }
  updateOverlayControls();showPlayerControls();
 };
@@ -335,6 +335,7 @@ function requestedPosition(target,duration){return Number.isFinite(duration)&&du
 function finishResume(){
  if(!current||!resumePending)return;
  resumePending=false;resumeRequested=false;clearTimeout(resumeTimeout);
+ resumeVerifyUntil=resumeTarget>0?Date.now()+4000:0;
  const v=$('vid');lastPosition=validPosition(v.currentTime)?v.currentTime:resumeTarget;
  $('playHint').textContent='Встроенный плеер Hub · Прогресс сохраняется автоматически.';
  v.play().catch(()=>{$('playHint').textContent='Нажмите кнопку «Продолжить» для воспроизведения.'});
@@ -357,7 +358,7 @@ async function play(m){
   const response=await fetch('api/progress?path='+encodeURIComponent(m.path),{cache:'no-store'}),stored=await response.json();
   if(!stored.ok||!stored.progress)throw Error(stored.message||'Не удалось прочитать позицию фильма');
   current={...m,progress:stored.progress};applyProgress(m.path,stored.progress);
-  resumeTarget=resumePosition(stored.progress);lastPosition=resumeTarget;lastCheckpointAt=Math.max(lastCheckpointAt,Number(stored.progress.checkpointAt)||0);lastCheckpointSignature='';lastCheckpointPromise=Promise.resolve(true);lastCheckpointTick=0;resumePending=true;resumeRequested=false;explicitSeek=false;closingPlayer=false;
+  resumeTarget=resumePosition(stored.progress);lastPosition=resumeTarget;lastCheckpointAt=Math.max(lastCheckpointAt,Number(stored.progress.checkpointAt)||0);lastCheckpointSignature='';lastCheckpointPromise=Promise.resolve(true);lastCheckpointTick=0;resumeVerifyUntil=0;resumePending=true;resumeRequested=false;explicitSeek=false;closingPlayer=false;
   await go('player');
  }catch(e){if(locked)try{await api('playback-state',{on:false})}catch(_){}current=null;resumePending=false;toast(e.message||'Не удалось открыть плеер');return}finally{openingPlayer=false}
  const v=$('vid');
@@ -373,6 +374,7 @@ function playbackSnapshot(done=false){
  if(!current||resumePending)return null;
  const v=$('vid');
  let pos=validPosition(v.currentTime)&&v.readyState>=1?v.currentTime:lastPosition;
+ if(resumeVerifyUntil>Date.now()&&pos<resumeTarget-3)pos=Math.max(lastPosition,resumeTarget);
  if(pos===0&&lastPosition>0&&!explicitSeek&&!done&&!v.ended)pos=lastPosition;
  if(!validPosition(pos))return null;
  const duration=Number.isFinite(v.duration)&&v.duration>0?v.duration:Number(current.progress&&current.progress.duration)||0;
@@ -399,7 +401,7 @@ function saveVideo(done=false){
 function rememberPlayerPosition(){
  if(!current||resumePending)return;
  const v=$('vid');
- if(v.readyState>=1&&validPosition(v.currentTime)&&(v.currentTime>0||explicitSeek||lastPosition===0))lastPosition=v.currentTime;
+ if(v.readyState>=1&&validPosition(v.currentTime)&&(v.currentTime>0||explicitSeek||lastPosition===0)&&!(resumeVerifyUntil>Date.now()&&v.currentTime<resumeTarget-3))lastPosition=v.currentTime;
 }
 function periodicSave(){
  if(screen!=='player'||resumePending||leavingPlayer||closingPlayer||Date.now()-lastCheckpointTick<900)return;
@@ -408,8 +410,8 @@ function periodicSave(){
 }
 async function finishCurrent(){if(!current)return;const m=current;const done=!m.progress.done;await saveVideo();await mark(m,done);lastCheckpointSignature=''}
 for(const event of ['loadeddata','canplay','durationchange','progress'])$('vid').addEventListener(event,attemptResume);
-$('vid').addEventListener('timeupdate',()=>{if(resumePending){attemptResume();return}rememberPlayerPosition();periodicSave()});
-$('videoBox').addEventListener('pointerdown',()=>{lastVideoInteraction=Date.now()},{capture:true});
+$('vid').addEventListener('timeupdate',()=>{if(resumePending){attemptResume();return}const v=$('vid');if(current&&resumeVerifyUntil>Date.now()&&v.readyState>=1&&v.currentTime<resumeTarget-3){resumePending=true;resumeRequested=false;v.pause();attemptResume();return}rememberPlayerPosition();periodicSave()});
+$('videoBox').addEventListener('pointerdown',()=>{lastVideoInteraction=Date.now();resumeVerifyUntil=0},{capture:true});
 $('vid').addEventListener('seeking',()=>{if(current&&!resumePending&&$('vid').readyState>=1){const v=$('vid');if(v.currentTime===0&&Date.now()-lastVideoInteraction<2500)explicitSeek=true;rememberPlayerPosition()}});
 $('vid').addEventListener('seeked',()=>{if(resumePending){resumeRequested=false;attemptResume();return}if(current&&!leavingPlayer&&!closingPlayer){rememberPlayerPosition();saveVideo()}});
 $('vid').addEventListener('play',()=>{if(resumePending){$('vid').pause();attemptResume();return}updatePlayPause();periodicSave()});
