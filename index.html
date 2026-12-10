@@ -362,7 +362,7 @@ for(const event of ['pointerdown','keydown','touchstart','wheel'])document.addEv
 
 
 /* USB flow: detect only actual external USB drives from the local engine. */
-let usbVolumes=[],usbKnown=new Set(),usbPending=[],usbOpen=false,usbKey='',usbSelected=new Set(),usbExpanded=new Set(),usbContentsExpanded=new Set(),usbCurrentStatus={},usbHasJob=false,usbStarting=false,usbScanning=false,usbStatusFetching=false,usbEntries=[],usbEntriesTruncated=false,usbContentsError='',usbRenderKey='',usbContentsSeq=0,usbError='';
+let usbVolumes=[],usbKnown=new Set(),usbPending=[],usbOpen=false,usbKey='',usbSelected=new Set(),usbExpanded=new Set(),usbContentsExpanded=new Set(),usbCurrentStatus={},usbHasJob=false,usbStarting=false,usbScanning=false,usbStatusFetching=false,usbEntries=[],usbEntriesTruncated=false,usbContentsError='',usbRenderKey='',usbContentsSeq=0,usbError='',usbPreviousFocus=null;
 function usbBusy(){return usbStarting||['copying','ejecting'].includes(usbCurrentStatus.state)}
 function usbGB(bytes){return (Number(bytes||0)/1e9).toFixed(1)+' ГБ'}
 function selectedUSBVolume(){return usbVolumes.find(v=>v.key===usbKey)}
@@ -454,8 +454,8 @@ function chooseUSB(key){
 }
 function openUSB(key,automatic){
  if(screen==='player'||usbOpen||!usbVolumes.some(v=>v.key===key))return;
- usbOpen=true;usbKey=key;usbSelected.clear();usbExpanded.clear();usbContentsExpanded.clear();usbCurrentStatus={};usbHasJob=false;usbError='';usbRenderKey='';
- $('usbModal').classList.remove('hidden');$('usbClose').focus();
+ usbPreviousFocus=document.activeElement;usbOpen=true;usbKey=key;usbSelected.clear();usbExpanded.clear();usbContentsExpanded.clear();usbCurrentStatus={};usbHasJob=false;usbError='';usbRenderKey='';
+ $('usbModal').classList.remove('hidden');document.querySelector('header').setAttribute('inert','');document.querySelector('main').setAttribute('inert','');$('usbClose').focus();
  renderUSBDriveOptions();renderUSBFiles();renderUSBState();loadUSBContents();refresh();
  if(automatic)nativeMessage('hubUSBReveal',true)
 }
@@ -465,7 +465,7 @@ function maybeOpenUSB(){
 }
 function openUSBManual(){const v=usbVolumes[0];if(v)openUSB(v.key,false);else toast('Подключите флешку')}
 function closeUSB(){
- if(usbBusy())return;usbOpen=false;usbHasJob=false;usbCurrentStatus={};usbError='';usbContentsSeq++;$('usbModal').classList.add('hidden');nativeMessage('hubUSBActive',false);maybeOpenUSB()
+ if(usbBusy())return;usbOpen=false;usbHasJob=false;usbCurrentStatus={};usbError='';usbContentsSeq++;$('usbModal').classList.add('hidden');document.querySelector('header').removeAttribute('inert');document.querySelector('main').removeAttribute('inert');if(usbPreviousFocus&&usbPreviousFocus.isConnected)usbPreviousFocus.focus();nativeMessage('hubUSBActive',false);maybeOpenUSB()
 }
 async function scanUSB(){
  if(usbScanning||usbBusy())return;usbScanning=true;
@@ -496,7 +496,16 @@ async function pollUSBStatus(){
   }
  }catch(e){}finally{usbStatusFetching=false}
 }
-document.addEventListener('keydown',e=>{if(usbOpen&&e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();if(!usbBusy())closeUSB()}},true);
+document.addEventListener('keydown',e=>{
+ if(!usbOpen)return;
+ if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();if(!usbBusy())closeUSB();return}
+ if(e.key==='Tab'){
+  const items=[...$('usbModal').querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled)')].filter(x=>x.offsetParent!==null);
+  if(!items.length){e.preventDefault();return}
+  if(e.shiftKey&&document.activeElement===items[0]){e.preventDefault();items[items.length-1].focus()}
+  else if(!e.shiftKey&&document.activeElement===items[items.length-1]){e.preventDefault();items[0].focus()}
+ }
+},true);
 setInterval(scanUSB,3500);setInterval(pollUSBStatus,750);scanUSB();
 reportIdle(true);setInterval(()=>reportIdle(true),15000);
 
