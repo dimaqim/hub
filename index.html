@@ -223,7 +223,7 @@ function catalogItems(folders,movies,folder,filter,q){
 }
 function openFolder(path){folderPath=path;libraryRenderKey='';renderMovies();window.scrollTo(0,0)}
 function folderUp(){const parts=folderPath.split('/');parts.pop();openFolder(parts.join('/'))}
-let powerAction='';function powerAsk(a){powerAction=a;$('powerTitle').textContent=a==='restart'?'Перезагрузить компьютер?':'Выключить компьютер?';$('powerConfirm').textContent=a==='restart'?'Перезагрузить':'Выключить';$('powerModal').classList.remove('hidden');$('powerConfirm').focus()}function powerCancel(){powerAction='';$('powerModal').classList.add('hidden')}async function powerExecute(){const a=powerAction;powerCancel();if(a)await act(a)}document.addEventListener('keydown',e=>{if(e.key==='Escape'&&powerAction)powerCancel()});function back(){if(screen==='library'&&folderPath){folderUp();return}go(screen==='player'?'library':'home')}async function go(s){if(leavingPlayer)return;if(screen==='player'&&s!=='player'){leavingPlayer=true;const v=$('vid');rememberPlayerPosition();v.pause();const saved=await saveVideo();await progressQueue;if(!saved){leavingPlayer=false;toast('Не удалось сохранить позицию. Нажмите Назад ещё раз.');return}setPlayerFullscreen(false);clearTimeout(controlsTimer);clearTimeout(resumeTimeout);document.body.classList.remove('controls-hidden');v.onloadedmetadata=null;v.onerror=null;current=null;resumePending=false;resumeRequested=false;v.removeAttribute('src');v.load();try{await api('playback-state',{on:false})}catch(e){}leavingPlayer=false}if(s==='library'&&screen==='home'){folderPath='';filterValue='all';document.querySelectorAll('[data-filter]').forEach(x=>x.classList.toggle('active',x.dataset.filter==='all'));libraryRenderKey=''}screen=s;document.body.classList.toggle('home-screen',s==='home');document.body.classList.toggle('cinema-screen',s==='library'||s==='player');notifyNativePlayerActive(s==='player');document.querySelectorAll('.screen').forEach(x=>x.classList.toggle('active',x.id===s));$('back').classList.toggle('hidden',s==='home');if(s==='library'){renderMovies();refresh()}if(s==='settings')fillSettings();window.scrollTo(0,0);maybeOpenUSB()}function fillSettings(){if(!loadedSettings){$('folderId').value=state.settings.folder||'';$('chat').value=state.settings.chat||'';loadedSettings=true}renderStatus()}
+let powerAction='';function powerAsk(a){powerAction=a;$('powerTitle').textContent=a==='restart'?'Перезагрузить компьютер?':'Выключить компьютер?';$('powerConfirm').textContent=a==='restart'?'Перезагрузить':'Выключить';$('powerModal').classList.remove('hidden');$('powerConfirm').focus()}function powerCancel(){powerAction='';$('powerModal').classList.add('hidden')}async function powerExecute(){const a=powerAction;powerCancel();if(a)await act(a)}document.addEventListener('keydown',e=>{if(e.key==='Escape'&&powerAction)powerCancel()});function back(){if(screen==='library'&&folderPath){folderUp();return}go(screen==='player'?'library':'home')}async function go(s){if(leavingPlayer)return;if(screen==='player'&&s!=='player'){leavingPlayer=true;const v=$('vid');rememberPlayerPosition();v.pause();let saved=await saveVideo();await progressQueue;if(!saved){lastCheckpointSignature='';saved=await saveVideo()}if(!saved){leavingPlayer=false;toast('Не удалось сохранить позицию. Нажмите Назад ещё раз.');return}setPlayerFullscreen(false);clearTimeout(controlsTimer);clearTimeout(resumeTimeout);document.body.classList.remove('controls-hidden');v.onloadedmetadata=null;v.onerror=null;current=null;resumePending=false;resumeRequested=false;v.removeAttribute('src');v.load();try{await api('playback-state',{on:false})}catch(e){}leavingPlayer=false}if(s==='library'&&screen==='home'){folderPath='';filterValue='all';document.querySelectorAll('[data-filter]').forEach(x=>x.classList.toggle('active',x.dataset.filter==='all'));libraryRenderKey=''}screen=s;document.body.classList.toggle('home-screen',s==='home');document.body.classList.toggle('cinema-screen',s==='library'||s==='player');notifyNativePlayerActive(s==='player');document.querySelectorAll('.screen').forEach(x=>x.classList.toggle('active',x.id===s));$('back').classList.toggle('hidden',s==='home');if(s==='library'){renderMovies();refresh()}if(s==='settings')fillSettings();window.scrollTo(0,0);maybeOpenUSB()}function fillSettings(){if(!loadedSettings){$('folderId').value=state.settings.folder||'';$('chat').value=state.settings.chat||'';loadedSettings=true}renderStatus()}
 let refreshSeq=0,appliedRefresh=0,progressRevision=0;
 async function refresh(){const seq=++refreshSeq,rev=progressRevision;try{const r=await fetch('api/state');const next=await r.json();if(seq<appliedRefresh||rev!==progressRevision)return;appliedRefresh=seq;state=next;renderStatus();if(screen==='library')renderMovies();if(usbOpen&&!usbBusy())renderUSBFiles()}catch(e){$('statusText').textContent='Не удалось обновить состояние'}}function renderStatus(){let s=state.status||{};$('free').textContent='Свободно '+Math.floor((state.free||0)/1e9)+' ГБ';$('dot').className='dot '+(s.state==='error'?'err':(['setup','queued','checking','downloading'].includes(s.state)?'busy':''));$('statusTitle').textContent=s.state==='error'?'Требуется внимание':s.state==='downloading'?'Загрузка':s.state==='setup'?'Настройка':['checking','queued'].includes(s.state)?'Проверка':'Готово к работе';$('statusText').textContent=s.message||'';$('last').textContent=s.last?'Последняя операция: '+s.last:'';$('transfer').classList.toggle('hidden',s.state!=='downloading');$('transferBar').style.width=(s.percent||0)+'%';$('transferText').textContent=`${s.current||0} / ${s.total||0} · ${s.file||''} · ${s.percent||0}%`;$('connection').textContent=state.connected?'Google Drive подключён. '+(s.message||''):(s.message||'Google Drive пока не подключён.');$('agent').textContent=state.agent?'Включена':'Не настроена';$('iinaState').textContent=state.iina?'Установлен':'Не установлен';$('rustState').textContent=state.rustdesk?'Установлен':'Не установлен';$('updateStatus').textContent=state.updateStatus||'Ожидается первая проверка обновлений.';$('signingStatus').textContent=state.signingStatus||'Проверяем подпись приложения…';$('updateInterval').textContent=state.updateFast?'Режим тестирования: каждые 10 секунд, без ожидания простоя.':'Обычная проверка: каждые 20 минут.';$('updateMode').textContent=state.updateFast?'Выключить режим тестирования':'Включить режим тестирования';renderDownloadStatus(s)}
 let downloadRequested=false,downloadBusy=false,downloadError='',downloadStart=0;
@@ -279,9 +279,9 @@ function renderMovies(){
  }
  if(!view.dirs.length&&!view.files.length)list.append(elem('div','empty',filterValue==='continue'?'Здесь будут фильмы, которые вы не досмотрели.':filterValue==='done'?'Здесь будут просмотренные фильмы.':folderPath?'В этой папке пока нет подходящих видео.':'Фильмы появятся здесь после загрузки.'))
 }
-let progressQueue=Promise.resolve(),resumePending=false,closingPlayer=false,leavingPlayer=false,resumeTarget=0,resumeRequested=false,resumeTimeout,lastPosition=0,explicitSeek=false,lastCheckpointAt=0,lastCheckpointSignature='',lastCheckpointPromise=Promise.resolve(true),periodicCheckpoint=false,lastCheckpointTick=0;
+let progressQueue=Promise.resolve(),resumePending=false,closingPlayer=false,leavingPlayer=false,resumeTarget=0,resumeRequested=false,resumeTimeout,lastPosition=0,explicitSeek=false,lastCheckpointAt=0,lastCheckpointSignature='',lastCheckpointPromise=Promise.resolve(true),periodicCheckpoint=false,lastCheckpointTick=0,nativeCheckpointAt=0,lastVideoInteraction=0;
 function applyProgress(path,p){progressRevision++;const m=state.movies.find(x=>x.path===path);if(m)m.progress={...p};if(current&&current.path===path){current.progress={...p};updateWatchedButton()}if(screen==='library')renderMovies()}
-function writeProgress(action,path,extra){const request=async()=>{try{const r=await api(action,{path,...extra});if(!r.ok||!r.progress){toast(r.message||'Не удалось сохранить просмотр');return false}applyProgress(path,r.progress);return true}catch(e){toast('Не удалось сохранить просмотр');return false}};const job=progressQueue.then(request,request);progressQueue=job.catch(()=>false);return job}
+function writeProgress(action,path,extra){const request=async()=>{const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),4500);try{const res=await fetch('api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Family-Hub':'1'},body:JSON.stringify({action,path,...extra}),signal:controller.signal});const r=await res.json();if(!r.ok||!r.progress){if(action!=='progress-checkpoint')toast(r.message||'Не удалось сохранить просмотр');return false}applyProgress(path,r.progress);return true}catch(e){if(action!=='progress-checkpoint')toast('Не удалось сохранить просмотр');return false}finally{clearTimeout(timeout)}};const job=progressQueue.then(request,request);progressQueue=job.catch(()=>false);return job}
 async function mark(m,done){const ok=await writeProgress('progress-mark',m.path,{on:done});if(ok){toast(done?'Отмечено просмотренным':'Отметка снята');await refresh()}return ok}
 function updateWatchedButton(){const b=$('playerWatchedButton'),done=!!(current&&current.progress&&current.progress.done);b.classList.toggle('watched',done);b.setAttribute('aria-pressed',String(done));}
 let playerFullscreen=false,fullscreenPending=false,fullscreenTimer,controlsTimer,controlsPointerDown=false,controlsKeyboardFocus=false;
@@ -290,7 +290,7 @@ function showPlayerControls(){clearTimeout(controlsTimer);document.body.classLis
 function paintTracks(){for(const id of ['seekBar','volumeBar']){const el=$(id);el.style.setProperty('--track',((Number(el.value)-Number(el.min))/(Number(el.max)-Number(el.min))*100)+'%')}}
 function updateOverlayControls(){const v=$('vid'),p=$('overlayPlay'),mute=$('muteButton'),seek=$('seekBar');p.innerHTML=icon(v.paused?'play':'pause',20);p.setAttribute('aria-label',v.paused?'Продолжить':'Пауза');mute.innerHTML=icon(v.muted||v.volume===0?'muted':'volume',20);mute.setAttribute('aria-label',v.muted?'Включить звук':'Выключить звук');if(!controlsPointerDown)$('volumeBar').value=v.muted?0:v.volume;const duration=Number.isFinite(v.duration)&&v.duration>0?v.duration:0;seek.disabled=!duration;if(!controlsPointerDown)seek.value=duration?Math.round(v.currentTime/duration*1000):0;$('playerTime').textContent=fmt(v.currentTime)+' / '+fmt(duration);paintTracks()}
 function toggleVideoMute(){const v=$('vid');if(v.volume===0){v.volume=1;v.muted=false}else v.muted=!v.muted;updateOverlayControls();showPlayerControls()}
-$('seekBar').addEventListener('input',()=>{const v=$('vid');if(!resumePending&&Number.isFinite(v.duration)&&v.duration>0){explicitSeek=true;v.currentTime=Number($('seekBar').value)*v.duration/1000;lastPosition=v.currentTime;saveVideo()}updateOverlayControls();showPlayerControls()});
+$('seekBar').addEventListener('input',()=>{const v=$('vid');if(!resumePending&&Number.isFinite(v.duration)&&v.duration>0){explicitSeek=Number($('seekBar').value)===0;v.currentTime=Number($('seekBar').value)*v.duration/1000;lastPosition=v.currentTime;saveVideo()}updateOverlayControls();showPlayerControls()});
 
 $('volumeBar').addEventListener('input',()=>{const v=$('vid');v.volume=Number($('volumeBar').value);v.muted=false;updateOverlayControls();showPlayerControls()});
 for(const event of ['pointermove','mousemove','touchstart','wheel'])$('videoBox').addEventListener(event,()=>{controlsKeyboardFocus=false;showPlayerControls()},{passive:true});
@@ -322,7 +322,7 @@ window.hubPlayerArrow=function(key){
  if(key==='ArrowUp'||key==='ArrowDown'){
   const volume=v.muted?0:v.volume;v.volume=Math.max(0,Math.min(1,Math.round((volume+(key==='ArrowUp'?.05:-.05))*100)/100));v.muted=false;playerKeyFeedback('Громкость '+Math.round(v.volume*100)+'%');
  }else if(!resumePending&&Number.isFinite(v.duration)&&v.duration>0&&(key==='ArrowLeft'||key==='ArrowRight')){
-  const delta=key==='ArrowRight'?15:-15;explicitSeek=true;v.currentTime=Math.max(0,Math.min(v.duration,v.currentTime+delta));lastPosition=v.currentTime;saveVideo();playerKeyFeedback((delta>0?'+15':'−15')+' сек · '+fmt(v.currentTime));
+  const delta=key==='ArrowRight'?15:-15;explicitSeek=v.currentTime+delta<=0;v.currentTime=Math.max(0,Math.min(v.duration,v.currentTime+delta));lastPosition=v.currentTime;saveVideo();playerKeyFeedback((delta>0?'+15':'−15')+' сек · '+fmt(v.currentTime));
  }
  updateOverlayControls();showPlayerControls();
 };
@@ -330,7 +330,7 @@ document.addEventListener('keydown',e=>{if(screen!=='player'||e.metaKey||e.ctrlK
 // Restore the actual stored position before starting playback. Never save a
 // transient zero reported by WebKit while metadata or a resume seek is pending.
 function validPosition(value){return Number.isFinite(value)&&value>=0}
-function resumePosition(p){return p&&(p.resume||!p.done)&&validPosition(Number(p.position))?Number(p.position):0}
+function resumePosition(p){if(!p||!validPosition(Number(p.position)))return 0;const legacyPartial=!p.checkpointAt&&p.done&&Number(p.duration)>0&&Number(p.position)<Number(p.duration)*.95;return p.resume||!p.done||legacyPartial?Number(p.position):0}
 function requestedPosition(target,duration){return Number.isFinite(duration)&&duration>0?Math.min(target,Math.max(0,duration-.1)):target}
 function finishResume(){
  if(!current||!resumePending)return;
@@ -379,19 +379,20 @@ function playbackSnapshot(done=false){
  if(v.readyState<1&&pos===0)return null;
  return {path:current.path,on:explicitSeek&&pos===0,progress:{position:pos,duration,done:done||v.ended}}
 }
+window.hubCheckpointSaved=function(at){if(Number.isFinite(at))nativeCheckpointAt=Math.max(nativeCheckpointAt,at)};
+function stampCheckpoint(snapshot){const at=Math.max(Date.now(),lastCheckpointAt+1);lastCheckpointAt=at;snapshot.progress.checkpointAt=at;lastCheckpointTick=Date.now();nativeMessage('hubPlaybackCheckpoint',snapshot);return at}
 function saveVideo(done=false){
  const snapshot=playbackSnapshot(done);if(!snapshot)return Promise.resolve(true);
  const signature=JSON.stringify(snapshot);
  if(signature===lastCheckpointSignature)return lastCheckpointPromise;
- const at=Math.max(Date.now(),lastCheckpointAt+1);
- lastCheckpointAt=at;snapshot.progress.checkpointAt=at;
- lastCheckpointSignature=signature;lastCheckpointTick=Date.now();
- nativeMessage('hubPlaybackCheckpoint',snapshot);
+ const at=stampCheckpoint(snapshot);
+ lastCheckpointSignature=signature;
+ if(snapshot.on)explicitSeek=false;
  const path=snapshot.path,extra={on:snapshot.on,progress:snapshot.progress};
  const promise=writeProgress('progress-checkpoint',path,extra).then(ok=>{
+  const saved=ok||nativeCheckpointAt>=at;
   if(!ok&&lastCheckpointSignature===signature)lastCheckpointSignature='';
-  if(ok&&current&&current.path===path&&$('vid').currentTime===snapshot.progress.position)explicitSeek=false;
-  return ok
+  return saved
  });
  lastCheckpointPromise=promise;return promise
 }
@@ -401,13 +402,15 @@ function rememberPlayerPosition(){
  if(v.readyState>=1&&validPosition(v.currentTime)&&(v.currentTime>0||explicitSeek||lastPosition===0))lastPosition=v.currentTime;
 }
 function periodicSave(){
- if(screen!=='player'||resumePending||leavingPlayer||closingPlayer||periodicCheckpoint||Date.now()-lastCheckpointTick<900)return;
+ if(screen!=='player'||resumePending||leavingPlayer||closingPlayer||Date.now()-lastCheckpointTick<900)return;
+ if(periodicCheckpoint){const snapshot=playbackSnapshot();if(snapshot){stampCheckpoint(snapshot);if(snapshot.on)explicitSeek=false}return}
  periodicCheckpoint=true;saveVideo().finally(()=>{periodicCheckpoint=false})
 }
 async function finishCurrent(){if(!current)return;const m=current;const done=!m.progress.done;await saveVideo();await mark(m,done);lastCheckpointSignature=''}
 for(const event of ['loadeddata','canplay','durationchange','progress'])$('vid').addEventListener(event,attemptResume);
 $('vid').addEventListener('timeupdate',()=>{if(resumePending){attemptResume();return}rememberPlayerPosition();periodicSave()});
-$('vid').addEventListener('seeking',()=>{if(current&&!resumePending&&$('vid').readyState>=1){explicitSeek=true;rememberPlayerPosition()}});
+$('videoBox').addEventListener('pointerdown',()=>{lastVideoInteraction=Date.now()},{capture:true});
+$('vid').addEventListener('seeking',()=>{if(current&&!resumePending&&$('vid').readyState>=1){const v=$('vid');if(v.currentTime===0&&Date.now()-lastVideoInteraction<2500)explicitSeek=true;rememberPlayerPosition()}});
 $('vid').addEventListener('seeked',()=>{if(resumePending){resumeRequested=false;attemptResume();return}if(current&&!leavingPlayer&&!closingPlayer){rememberPlayerPosition();saveVideo()}});
 $('vid').addEventListener('play',()=>{if(resumePending){$('vid').pause();attemptResume();return}updatePlayPause();periodicSave()});
 $('vid').addEventListener('pause',()=>{updatePlayPause();if(!leavingPlayer&&!closingPlayer){rememberPlayerPosition();saveVideo()}});
@@ -418,8 +421,7 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
 window.addEventListener('pagehide',()=>{
  if(closingPlayer)return;
  const snapshot=playbackSnapshot();if(!snapshot)return;
- snapshot.progress.checkpointAt=Math.max(Date.now(),lastCheckpointAt+1);lastCheckpointAt=snapshot.progress.checkpointAt;
- nativeMessage('hubPlaybackCheckpoint',snapshot);
+ stampCheckpoint(snapshot);
  fetch('api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Family-Hub':'1'},body:JSON.stringify({action:'progress-checkpoint',...snapshot}),keepalive:true}).catch(()=>{})
 });
 window.addEventListener('blur',()=>{if(screen==='player'&&!closingPlayer)window.hubCheckpointNow()});
