@@ -77,7 +77,7 @@ static int hubThumbnail(NSString *path) {
     if(!jpeg || jpeg.length>1048576) return 1;
     return fwrite(jpeg.bytes,1,jpeg.length,stdout)==jpeg.length ? 0 : 1;
 }
-// Only mounted, writable, local physical USB volumes are offered to the UI.
+// Only mounted, local physical USB volumes are offered to the UI.
 static NSArray *hubUSBVolumes(void) {
     NSMutableArray *out=[NSMutableArray array];
     NSArray *keys=@[NSURLVolumeIsLocalKey,NSURLVolumeIsInternalKey,NSURLVolumeIsReadOnlyKey,NSURLVolumeNameKey];
@@ -98,7 +98,7 @@ static NSArray *hubUSBVolumes(void) {
             if(![dev isKindOfClass:NSString.class] || ![mount isEqualToString:path]) continue;
             NSString *uuid=info[@"VolumeUUID"] ?: info[@"DiskUUID"] ?: @"";
             NSString *format=info[@"FilesystemType"] ?: @"";
-            [out addObject:@{@"id":dev,@"path":path,@"name":res[NSURLVolumeNameKey] ?: path.lastPathComponent,@"uuid":uuid,@"format":format,@"readonly":@([res[NSURLVolumeIsReadOnlyKey] boolValue] || [info[@"ReadOnlyVolume"] boolValue])}];
+            [out addObject:@{@"id":dev,@"path":path,@"name":res[NSURLVolumeNameKey] ?: path.lastPathComponent,@"uuid":uuid,@"format":format,@"readonly":@([res[NSURLVolumeIsReadOnlyKey] boolValue] || [info[@"ReadOnlyVolume"] boolValue] || (info[@"WritableVolume"]!=nil && ![info[@"WritableVolume"] boolValue]))}];
         } @catch(NSException *exception) { continue; }
     }
     return out;
