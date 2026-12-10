@@ -32,7 +32,7 @@ import (
 
 //go:embed index.html
 var page []byte
-var buildVersion = "1.2.18"
+var buildVersion = "1.2.19"
 var nativeLauncherB64 string // populated only by the signed release build
 var home, base, library, legacyLibrary string
 var httpClient = &http.Client{Timeout: 10 * time.Minute}
@@ -59,6 +59,8 @@ type Progress struct {
 	Duration float64 `json:"duration"`
 	Updated  int64   `json:"updated"`
 	Done     bool    `json:"done"`
+	Resume bool `json:"resume,omitempty"`
+	CheckpointAt int64 `json:"checkpointAt,omitempty"`
 }
 type RemoteFile struct {
 	Path   string
@@ -677,6 +679,7 @@ func launchDetached(args ...string) error {
 }
 func progressMap() map[string]Progress {
 	m := map[string]Progress{}
+	_ = recoverPlaybackCheckpoint()
 	read("progress.json", &m)
 	if m == nil {
 		m = map[string]Progress{}
@@ -702,10 +705,18 @@ func storeProgress(path string, p Progress, action string, on bool) (Progress,er
 	}
 	if m == nil { m = map[string]Progress{} }
 	old := m[path]
+	if action=="progress-checkpoint" {
+		p,e=mergePlaybackCheckpoint(old,p,on)
+		if e!=nil{return Progress{},e}
+		if p==old{return old,nil}
+		m[path]=p
+		return p,writePlaybackHistory(m)
+	}
 	switch action {
 	case "progress-mark":
 		p = old
 		p.Done = on
+		p.Resume=false
 		if on && p.Duration > 0 { p.Position = p.Duration }
 		if !on { p.Position = 0 }
 	case "progress-playback":
@@ -722,8 +733,9 @@ func storeProgress(path string, p Progress, action string, on bool) (Progress,er
 		p.Position = old.Position
 	}
 	p.Updated = time.Now().Unix()
+	p.CheckpointAt=time.Now().UnixMilli()
 	m[path] = p
-	return p,write("progress.json", m)
+	return p,writePlaybackHistory(m)
 }
 
 type Media struct {
@@ -1022,6 +1034,7 @@ func serve() (string, func(), error) {
 			if e != nil || !fileExists(p) || !video[strings.ToLower(filepath.Ext(p))] {
 				result(w,errors.New("Фильм не найден")); return
 			}
+			if e=recoverPlaybackCheckpoint();e!=nil{result(w,e);return}
 			m := map[string]Progress{}
 			if e = read("progress.json",&m); e != nil && !os.IsNotExist(e) {
 				result(w,errors.New("Не удалось прочитать историю просмотра")); return
@@ -1069,7 +1082,7 @@ func serve() (string, func(), error) {
 		}
 		// Progress survives app-bundle replacement. Do not lose a mark or a
 		// playback checkpoint when the updater briefly holds update-apply.
-		if data.Action == "progress" || data.Action == "progress-playback" || data.Action == "progress-mark" {
+		if data.Action == "progress" || data.Action == "progress-playback" || data.Action == "progress-mark" || data.Action == "progress-checkpoint" {
 			p,e := safePath(data.Path)
 			if e != nil || !fileExists(p) || !video[strings.ToLower(filepath.Ext(p))] || data.Progress.Position < 0 || data.Progress.Duration < 0 {
 				result(w,errors.New("Некорректный файл или прогресс"))
