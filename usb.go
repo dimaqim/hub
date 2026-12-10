@@ -164,11 +164,13 @@ func usbSources(paths []string)([]usbSource,int64,error){
 func usbDestination(v USBVolume,rel string,create bool)(string,error){
 	if e:=checkUSBMount(v);e!=nil{return "",e}
 	parts:=strings.Split(rel,"/")
-	p:=v.Path
-	for i,part:=range parts{
+	for _,part:=range parts{
 		if part==""||part=="."||part==".."||strings.HasPrefix(part,".familyhub-")||strings.HasPrefix(part,".hub-copy-")||strings.ContainsAny(part,"\\\x00"){
 			return "",errors.New("Недопустимый путь на флешке")
 		}
+	}
+	p:=v.Path
+	for i,part:=range parts{
 		p=filepath.Join(p,part)
 		fi,e:=os.Lstat(p)
 		last:=i==len(parts)-1
@@ -235,6 +237,8 @@ func usbCopyFile(v USBVolume,item usbSource,publish func(string,string)error,pro
 	if e=tmp.Close();e!=nil{return false,e}
 	if e=checkUSBMount(v);e!=nil{return false,e}
 	if _,e=usbDestination(v,item.rel,false);e!=nil{return false,e}
+	currentTemp,e:=os.Lstat(name)
+	if e!=nil||!os.SameFile(currentTemp,ti)||currentTemp.Size()!=n||!usbSameDevice(v,currentTemp){return false,errors.New("Файл на флешке изменился до завершения записи")}
 	if e=publish(name,dest);e!=nil{return false,e}
 	if e=checkUSBMount(v);e!=nil{return false,e}
 	fi,e:=os.Lstat(dest)
@@ -295,7 +299,7 @@ func (m *usbManager) start(key string,paths []string,ejectOnly bool)error{
 		for _,item:=range items{
 			s.File=item.rel;m.set(s)
 			skip,e:=usbCopyFile(v,item,func(a,b string)error{_,e:=desktopHelper("publish",a,b);return e},func(n int64){s.Bytes+=n;if time.Since(last)>200*time.Millisecond{m.set(s);last=time.Now()}})
-			if e!=nil{s.State="error";s.Message="Копирование остановлено: "+e.Error();m.set(s);return}
+			if e!=nil{s.State="error";s.Message=fmt.Sprintf("Копирование остановлено. Готовых файлов: %d из %d. %s",s.Done,s.Total,e.Error());m.set(s);return}
 			s.Done++;if skip{s.Skipped++};m.set(s)
 		}
 		s.State="ejecting";s.File="";s.Message="Записываем данные и безопасно извлекаем флешку…";m.set(s)
