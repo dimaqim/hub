@@ -36,3 +36,7 @@ New files are downloaded into `~/Downloads/Фильмы`. Existing Drive hierarc
 ## Library navigation and resume (1.2.14)
 
 The library mirrors the local `~/Downloads/Фильмы` folder tree, including folders created manually. The tabs retain the same hierarchy while filtering video entries by watch status. Preview, title and Watch/Continue all open the video. Folder deletion moves exactly the chosen directory to the system Trash; the parent and sibling directories remain intact. Manual watched status and playback checkpoints are stored independently from the update gate. Playback reads the saved checkpoint from disk and seeks before starting, and navigation waits for the final save. The Download movies button is located in the library only.
+
+## USB transfer (1.2.16)
+
+While Hub is open, a mounted local USB volume triggers the transfer dialog. Select videos or folder descendants, then choose Copy and eject. Existing identical files are skipped, different files are never overwritten, and local originals and relative paths are preserved. Copying stages each file on the selected volume, syncs and closes it before publication, and requests normal macOS eject after the final file. Remove the drive only after the green confirmation. Read-only volumes, insufficient free space, and the FAT32 file-size limit are reported without formatting or changing the disk. If a film is playing, the dialog waits until the library or home screen is shown. Headless helpers run outside the application bundle; a per-user launcher lock prevents duplicate GUI instances.
