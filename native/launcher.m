@@ -8,6 +8,7 @@
 #include <sys/file.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <errno.h>
 #else
 typedef signed char BOOL; typedef unsigned long NSUInteger; typedef long NSInteger; typedef double CGFloat; typedef struct {double x,y;} NSPoint; typedef struct {double width,height;} NSSize; typedef struct {NSPoint origin; NSSize size;} NSRect;
 #define nil ((id)0)
@@ -84,7 +85,7 @@ static NSArray *hubUSBVolumes(void) {
         NSString *path=url.path;
         if(![path hasPrefix:@"/Volumes/"] || path.pathComponents.count!=3) continue;
         NSDictionary *res=[url resourceValuesForKeys:keys error:NULL];
-        if(![res[NSURLVolumeIsLocalKey] boolValue] || [res[NSURLVolumeIsInternalKey] boolValue] || [res[NSURLVolumeIsReadOnlyKey] boolValue]) continue;
+        if(![res[NSURLVolumeIsLocalKey] boolValue] || [res[NSURLVolumeIsInternalKey] boolValue]) continue;
         @try {
             NSTask *disk=[NSTask new];
             disk.launchPath=@"/usr/sbin/diskutil";disk.arguments=@[@"info",@"-plist",path];
@@ -92,12 +93,12 @@ static NSArray *hubUSBVolumes(void) {
             [disk launch];NSData *data=[[pipe fileHandleForReading] readDataToEndOfFile];[disk waitUntilExit];
             if(disk.terminationStatus!=0) continue;
             NSDictionary *info=[NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:NULL];
-            if(![info isKindOfClass:NSDictionary.class] || ![info[@"BusProtocol"] isKindOfClass:NSString.class] || [info[@"BusProtocol"] caseInsensitiveCompare:@"USB"]!=NSOrderedSame || [info[@"Internal"] boolValue] || [info[@"ReadOnlyVolume"] boolValue]) continue;
+            if(![info isKindOfClass:NSDictionary.class] || ![info[@"BusProtocol"] isKindOfClass:NSString.class] || [info[@"BusProtocol"] caseInsensitiveCompare:@"USB"]!=NSOrderedSame || [info[@"Internal"] boolValue]) continue;
             NSString *dev=info[@"DeviceIdentifier"],*mount=info[@"MountPoint"];
             if(![dev isKindOfClass:NSString.class] || ![mount isEqualToString:path]) continue;
             NSString *uuid=info[@"VolumeUUID"] ?: info[@"DiskUUID"] ?: @"";
             NSString *format=info[@"FilesystemType"] ?: @"";
-            [out addObject:@{@"id":dev,@"path":path,@"name":res[NSURLVolumeNameKey] ?: path.lastPathComponent,@"uuid":uuid,@"format":format}];
+            [out addObject:@{@"id":dev,@"path":path,@"name":res[NSURLVolumeNameKey] ?: path.lastPathComponent,@"uuid":uuid,@"format":format,@"readonly":@([res[NSURLVolumeIsReadOnlyKey] boolValue] || [info[@"ReadOnlyVolume"] boolValue])}];
         } @catch(NSException *exception) { continue; }
     }
     return out;
@@ -113,7 +114,12 @@ static int hubControl(int argc, const char *argv[]) {
         }
         if ([action isEqualToString:@"publish"] && argc==5) {
             // Atomic, exclusive rename on the same volume; never overwrite a file.
-            return renamex_np(argv[3],argv[4],RENAME_EXCL)==0 ? 0 : 1;
+            if(renamex_np(argv[3],argv[4],RENAME_EXCL)==0) return 0;
+            if(errno!=ENOTSUP && errno!=EINVAL) return 1;
+            // Some FAT-family drivers do not implement RENAME_EXCL.
+            // NSFileManager also refuses to overwrite an existing destination.
+            NSString *src=[NSString stringWithUTF8String:argv[3]],*dst=[NSString stringWithUTF8String:argv[4]];
+            return [NSFileManager.defaultManager moveItemAtPath:src toPath:dst error:NULL] ? 0 : 1;
         }
         if ([action isEqualToString:@"thumbnail"] && argc == 4) return hubThumbnail([NSString stringWithUTF8String:argv[3]]);
         if ([action isEqualToString:@"list"]) {
@@ -210,6 +216,12 @@ static NSTask *task;
         }
         return;
     }
+    if ([message.name isEqualToString:@"hubUSBReveal"]) {
+        if ([message.body boolValue] && !self.playerActive) {
+            [NSApp activateIgnoringOtherApps:YES];[self.window makeKeyAndOrderFront:nil];
+        }
+        return;
+    }
     if ([message.name isEqualToString:@"hubUSBActive"]) {
         self.usbActive=[message.body boolValue];return;
     }
@@ -294,12 +306,19 @@ int main(int argc, const char *argv[]){ @autoreleasepool {
  [configuration.userContentController addScriptMessageHandler:delegate name:@"hubPlayerActive"];
  [configuration.userContentController addScriptMessageHandler:delegate name:@"hubCloseSaved"];
  [configuration.userContentController addScriptMessageHandler:delegate name:@"hubUSBActive"];
+ [configuration.userContentController addScriptMessageHandler:delegate name:@"hubUSBReveal"];
  win.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
  win.delegate=delegate; delegate.window=win;
 #endif
  WKWebView *view=[[WKWebView alloc] initWithFrame:r configuration:configuration];
 #if __has_include(<Cocoa/Cocoa.h>)
  delegate.webView=view;
+ // React immediately to disk insertion/removal; the web UI also polls.
+ for(NSString *event in @[NSWorkspaceDidMountNotification,NSWorkspaceDidUnmountNotification]){
+     [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:event object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note){
+         [view evaluateJavaScript:@"window.hubScanUSB && window.hubScanUSB()" completionHandler:nil];
+     }];
+ }
  // Escape is handled before WebKit's native video controls can consume it.
  [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event){
      if(event.keyCode==49 && delegate.playerActive && !delegate.usbActive && event.window==win &&
