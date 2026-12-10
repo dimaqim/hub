@@ -168,6 +168,7 @@ static NSTask *task;
 @property(nonatomic) BOOL playerActive;
 @property(nonatomic) BOOL usbActive;
 @property(nonatomic) BOOL closePending;
+@property(nonatomic) long long lastCheckpointAt;
 #else
 @interface FHDelegate:NSObject
 #endif
@@ -176,6 +177,39 @@ static NSTask *task;
 @end
 @implementation FHDelegate
 #if __has_include(<Cocoa/Cocoa.h>)
+// The last valid position is persisted outside WebKit and the HTTP engine.
+- (void)persistPlaybackCheckpoint:(NSDictionary *)record {
+    NSString *path=record[@"path"]; NSDictionary *progress=record[@"progress"];
+    if(![path isKindOfClass:NSString.class] || path.length==0 || path.length>4096 ||
+       [path hasPrefix:@"/"] || [path.pathComponents containsObject:@".."] ||
+       ![progress isKindOfClass:NSDictionary.class] ||
+       ![progress[@"checkpointAt"] isKindOfClass:NSNumber.class] ||
+       ![progress[@"position"] isKindOfClass:NSNumber.class] ||
+       ![progress[@"duration"] isKindOfClass:NSNumber.class]) return;
+    double pos=[progress[@"position"] doubleValue],dur=[progress[@"duration"] doubleValue];
+    long long at=[progress[@"checkpointAt"] longLongValue];
+    if(!isfinite(pos)||!isfinite(dur)||pos<0||dur<0||at<=self.lastCheckpointAt||
+       at>(long long)(NSDate.date.timeIntervalSince1970*1000)+300000) return;
+    NSData *data=[NSJSONSerialization dataWithJSONObject:record options:0 error:NULL];
+    if(!data||data.length>32768) return;
+    NSString *dir=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Family Hub"];
+    NSString *dest=[dir stringByAppendingPathComponent:@"playback-recovery.json"];
+    NSString *pattern=[dir stringByAppendingPathComponent:@".playback-recovery-XXXXXX"];
+    char *tmp=strdup(pattern.fileSystemRepresentation);
+    if(!tmp)return;
+    int fd=mkstemp(tmp);
+    if(fd<0){free(tmp);return;}
+    const unsigned char *ptr=data.bytes; size_t left=data.length;
+    while(left>0){ssize_t n=write(fd,ptr,left);if(n<0&&errno==EINTR)continue;if(n<=0)break;ptr+=n;left-=(size_t)n;}
+    BOOL ok=left==0;
+    if(ok && fcntl(fd,F_FULLFSYNC)!=0)ok=fsync(fd)==0;
+    if(close(fd)!=0)ok=NO;
+    if(ok&&rename(tmp,dest.fileSystemRepresentation)==0){
+        self.lastCheckpointAt=at;
+        int dfd=open(dir.fileSystemRepresentation,O_RDONLY);if(dfd>=0){fsync(dfd);close(dfd);}
+    }else unlink(tmp);
+    free(tmp);
+}
 - (void)finishClose {
     if (!self.closePending) return;
     self.closePending=NO;
@@ -193,7 +227,7 @@ static NSTask *task;
     [self.webView evaluateJavaScript:@"window.hubPrepareToClose && window.hubPrepareToClose(); true" completionHandler:^(id value,NSError *error){
         if(error) [self finishClose];
     }];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,4*NSEC_PER_SEC),dispatch_get_main_queue(),^{[self finishClose];});
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,8*NSEC_PER_SEC),dispatch_get_main_queue(),^{[self finishClose];});
     return NSTerminateLater;
 }
 - (BOOL)windowShouldClose:(NSWindow *)sender {
@@ -206,8 +240,12 @@ static NSTask *task;
 }
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
     if (!message.frameInfo.mainFrame ||
-        ![message.frameInfo.securityOrigin.host isEqualToString:@"127.0.0.1"] ||
-        ![message.body isKindOfClass:NSNumber.class]) return;
+        ![message.frameInfo.securityOrigin.host isEqualToString:@"127.0.0.1"]) return;
+    if ([message.name isEqualToString:@"hubPlaybackCheckpoint"]) {
+        if([message.body isKindOfClass:NSDictionary.class]) [self persistPlaybackCheckpoint:message.body];
+        return;
+    }
+    if(![message.body isKindOfClass:NSNumber.class])return;
     if ([message.name isEqualToString:@"hubCloseSaved"]) {
         if ([message.body boolValue]) [self finishClose];
         else if (self.closePending) {
@@ -307,6 +345,7 @@ int main(int argc, const char *argv[]){ @autoreleasepool {
  [configuration.userContentController addScriptMessageHandler:delegate name:@"hubCloseSaved"];
  [configuration.userContentController addScriptMessageHandler:delegate name:@"hubUSBActive"];
  [configuration.userContentController addScriptMessageHandler:delegate name:@"hubUSBReveal"];
+ [configuration.userContentController addScriptMessageHandler:delegate name:@"hubPlaybackCheckpoint"];
  win.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
  win.delegate=delegate; delegate.window=win;
 #endif
@@ -319,6 +358,9 @@ int main(int argc, const char *argv[]){ @autoreleasepool {
          [view evaluateJavaScript:@"window.hubScanUSB && window.hubScanUSB()" completionHandler:nil];
      }];
  }
+ [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceWillSleepNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note){
+     if(delegate.playerActive)[view evaluateJavaScript:@"window.hubCheckpointNow && window.hubCheckpointNow()" completionHandler:nil];
+ }];
  // Escape is handled before WebKit's native video controls can consume it.
  [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event){
      if(event.keyCode==49 && delegate.playerActive && !delegate.usbActive && event.window==win &&
