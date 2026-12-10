@@ -359,7 +359,7 @@ let lastInteraction=Date.now(); let idleSent=false; let pendingActions=0;
 const originalAPI=api; api=async function(action,extra={}){if(action==='update-idle')return originalAPI(action,extra);pendingActions++;lastInteraction=Date.now();idleSent=false;try{return await originalAPI(action,extra)}finally{pendingActions--}};
 function reportIdle(force=false){const idle=screen==='home'&&!powerAction&&!confirmTask&&!usbOpen&&!usbBusy()&&!pendingActions&&Date.now()-lastInteraction>300000;if(force||idle!==idleSent||idle){idleSent=idle;originalAPI('update-idle',{on:idle}).catch(()=>{})}}
 for(const event of ['pointerdown','keydown','touchstart','wheel'])document.addEventListener(event,()=>{lastInteraction=Date.now();if(idleSent)reportIdle(true)},{passive:true,capture:true});
-reportIdle(true);setInterval(()=>reportIdle(true),15000);
+
 
 /* USB flow: detect only actual external USB drives from the local engine. */
 let usbVolumes=[],usbKnown=new Set(),usbPending=[],usbOpen=false,usbKey='',usbSelected=new Set(),usbExpanded=new Set(),usbContentsExpanded=new Set(),usbCurrentStatus={},usbHasJob=false,usbStarting=false,usbScanning=false,usbStatusFetching=false,usbEntries=[],usbEntriesTruncated=false,usbContentsError='',usbRenderKey='',usbContentsSeq=0,usbError='';
@@ -429,7 +429,7 @@ function renderUSBState(){
  $('usbCapacity').textContent=done?'Флешка безопасно извлечена':v?(v.readonly?'Только чтение · ':'')+'Свободно '+usbGB(v.free)+' из '+usbGB(v.total):'Флешка не подключена';
  const error=usbError||(s.state==='error'?s.message:'');
  const message=done?s.message:error||s.message||(v&&v.readonly?'На эту флешку нельзя записывать. Hub не изменяет её формат.':!v?'Подключите флешку.':'Отметьте фильмы или целые папки справа.');
- $('usbTitle').textContent=done?'Можно вынуть флешку':busy?'Копирование на флешку':'Флешка подключена';
+ $('usbTitle').textContent=done?'Можно вынуть флешку':busy?'Копирование на флешку':v?'Флешка подключена':'Флешка отключена';
  $('usbStatus').className='usb-status'+(done?' success':error?' failure':'');$('usbMessage').textContent=message;
  const showProgress=s.state==='copying'||s.state==='ejecting'||done;
  $('usbProgress').classList.toggle('hidden',!showProgress);
@@ -450,7 +450,7 @@ function renderUSBDriveOptions(){
  select.value=old
 }
 function chooseUSB(key){
- if(usbBusy())return;usbKey=key;usbHasJob=false;usbCurrentStatus={};usbError='';usbContentsExpanded.clear();renderUSBDriveOptions();renderUSBState();loadUSBContents()
+ if(usbBusy()||!usbVolumes.some(v=>v.key===key))return;usbKey=key;usbHasJob=false;usbCurrentStatus={};usbError='';usbContentsExpanded.clear();renderUSBDriveOptions();renderUSBState();loadUSBContents()
 }
 function openUSB(key,automatic){
  if(screen==='player'||usbOpen||!usbVolumes.some(v=>v.key===key))return;
@@ -474,7 +474,7 @@ async function scanUSB(){
   for(const key of now)if(!usbKnown.has(key)&&!usbPending.includes(key))usbPending.push(key);
   usbPending=usbPending.filter(k=>now.has(k));usbKnown=now;
   for(const id of ['homeUSB','libraryUSB'])$(id).classList.toggle('hidden',usbVolumes.length===0);
-  if(usbOpen){renderUSBDriveOptions();renderUSBState()}maybeOpenUSB()
+  if(usbOpen){renderUSBDriveOptions();renderUSBState();if(!selectedUSBVolume()&&!usbCurrentStatus.canRemove){usbContentsError='Флешка отключена';renderUSBContents()}}maybeOpenUSB()
  }catch(e){}finally{usbScanning=false}
 }
 window.hubScanUSB=scanUSB;
@@ -498,5 +498,6 @@ async function pollUSBStatus(){
 }
 document.addEventListener('keydown',e=>{if(usbOpen&&e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();if(!usbBusy())closeUSB()}},true);
 setInterval(scanUSB,3500);setInterval(pollUSBStatus,750);scanUSB();
+reportIdle(true);setInterval(()=>reportIdle(true),15000);
 
 </script></body></html>
