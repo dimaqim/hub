@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
+#include <stdlib.h>
 #else
 typedef signed char BOOL; typedef unsigned long NSUInteger; typedef long NSInteger; typedef double CGFloat; typedef struct {double x,y;} NSPoint; typedef struct {double width,height;} NSSize; typedef struct {NSPoint origin; NSSize size;} NSRect;
 #define nil ((id)0)
@@ -207,6 +208,7 @@ static NSTask *task;
     if(ok&&rename(tmp,dest.fileSystemRepresentation)==0){
         self.lastCheckpointAt=at;
         int dfd=open(dir.fileSystemRepresentation,O_RDONLY);if(dfd>=0){fsync(dfd);close(dfd);}
+        [self.webView evaluateJavaScript:[NSString stringWithFormat:@"window.hubCheckpointSaved && window.hubCheckpointSaved(%lld)",at] completionHandler:nil];
     }else unlink(tmp);
     free(tmp);
 }
