@@ -32,7 +32,7 @@ import (
 
 //go:embed index.html
 var page []byte
-var buildVersion = "1.2.15"
+var buildVersion = "1.2.16"
 var nativeLauncherB64 string // populated only by the signed release build
 var home, base, library, legacyLibrary string
 var httpClient = &http.Client{Timeout: 10 * time.Minute}
@@ -970,6 +970,7 @@ func serve() (string, func(), error) {
 	// acquires the same lock before replacing the application.
 	var playbackUnlock func()
 	var playbackMu sync.Mutex
+	usb := &usbManager{}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != host || !strings.HasPrefix(r.URL.Path, prefix) {
 			http.NotFound(w, r)
@@ -989,6 +990,24 @@ func serve() (string, func(), error) {
 			s := config()
 			s.Token = ""
 			jsonOut(w, map[string]any{"settings": s, "connected": fileExists(conf()), "status": statusNow(), "movies": movies(), "folders": libraryFolders(), "free": space(), "iina": iinaBundle() != "", "rustdesk": appInstalled("RustDesk"), "telegram": appInstalled("Telegram") || appInstalled("Telegram Desktop"), "agent": fileExists(agentPath()), "updateStatus": updateStatusText(), "updateFast": fastUpdateMode()})
+			return
+		}
+		if route == "api/usb-volumes" && r.Method == "GET" {
+			volumes,e:=usbVolumes()
+			if e!=nil{result(w,e);return}
+			jsonOut(w,map[string]any{"ok":true,"volumes":volumes})
+			return
+		}
+		if route == "api/usb-status" && r.Method == "GET" {
+			jsonOut(w,map[string]any{"ok":true,"status":usb.snapshot()})
+			return
+		}
+		if route == "api/usb-contents" && r.Method == "GET" {
+			v,e:=usbFind(r.URL.Query().Get("key"))
+			if e!=nil{result(w,e);return}
+			entries,truncated,e:=usbEntries(v)
+			if e!=nil{result(w,e);return}
+			jsonOut(w,map[string]any{"ok":true,"entries":entries,"truncated":truncated})
 			return
 		}
 		if route == "api/desktop" && r.Method == "GET" {
@@ -1155,6 +1174,8 @@ func serve() (string, func(), error) {
 				}
 			}()
 			result(w, nil)
+		case "usb-copy","usb-eject":
+			result(w,usb.start(data.Path,data.Paths,data.Action=="usb-eject"))
 		case "download":
 			result(w, requestDownload())
 		case "settings":
@@ -1177,6 +1198,7 @@ func serve() (string, func(), error) {
 		case "auto":
 			result(w, autoSetup(data.On))
 		case "restart", "shutdown":
+			if usb.busy(){result(w,errors.New("Дождитесь безопасного извлечения флешки"));return}
 			if runtime.GOOS != "darwin" {
 				result(w, errors.New("Только macOS"))
 				return
