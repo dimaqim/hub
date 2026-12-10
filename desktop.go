@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,9 +33,25 @@ func desktopHelper(args ...string) ([]byte,error) {
 	if e != nil || !bytes.Contains(b, []byte("--hub-desktop-control-v1")) {
 		return nil, errors.New("Нативная оболочка ещё обновляется. Повторите после перезапуска Hub.")
 	}
+	// Use a non-bundled copy of the exact signed launcher for headless work.
+	// LaunchServices must not register each short-lived helper as Hub.app.
+	sum:=sha256.Sum256(b)
+	dir:=filepath.Join(base,"bin")
+	if e=os.MkdirAll(dir,0700);e!=nil{return nil,e}
+	helper:=filepath.Join(dir,"hub-native-"+hex.EncodeToString(sum[:]))
+	existing,readErr:=os.ReadFile(helper)
+	if readErr!=nil || !bytes.Equal(existing,b) {
+		tmp,err:=os.CreateTemp(dir,".hub-native-")
+		if err!=nil{return nil,err}
+		defer os.Remove(tmp.Name())
+		if _,err=tmp.Write(b);err!=nil{tmp.Close();return nil,err}
+		if err=tmp.Chmod(0700);err!=nil{tmp.Close();return nil,err}
+		if err=tmp.Close();err!=nil{return nil,err}
+		if err=os.Rename(tmp.Name(),helper);err!=nil{return nil,err}
+	}
 	ctx,cancel := context.WithTimeout(context.Background(),12*time.Second)
 	defer cancel()
-	c := exec.CommandContext(ctx,bin,append([]string{"--hub-desktop-control-v1"},args...)...)
+	c := exec.CommandContext(ctx,helper,append([]string{"--hub-desktop-control-v1"},args...)...)
 	out,e := c.Output()
 	if e != nil { return nil, fmt.Errorf("macOS не выполнила действие: %w",e) }
 	return out,nil
