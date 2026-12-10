@@ -26,8 +26,8 @@ import (
 
 // One-time migration to the quiet updater. The release version is pinned;
 // the existing local trust key, not a key from the download, authenticates it.
-const quietUpdaterVersion = "1.2.8"
-const quietUpdaterMarker = "quiet-updater-v1.2.8"
+const quietUpdaterVersion = "1.2.18"
+const quietUpdaterMarker = "quiet-updater-v1.2.18"
 const updaterMaxBytes = 32 << 20
 
 func verifiedUpdater(pub, manifest, signature, archive []byte) ([]byte, error) {
