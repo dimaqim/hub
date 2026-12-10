@@ -37,6 +37,8 @@ jobs:
           fi
       - name: Test
         run: go test ./...
+      - name: Playback UI regression tests
+        run: node scripts/test-playback.cjs
       - name: Build Intel macOS
         if: steps.version.outputs.publish == 'true'
         env:
