@@ -5,6 +5,9 @@
 #include <stdio.h>
 #include <math.h>
 #include <string.h>
+#include <sys/file.h>
+#include <fcntl.h>
+#include <unistd.h>
 #else
 typedef signed char BOOL; typedef unsigned long NSUInteger; typedef long NSInteger; typedef double CGFloat; typedef struct {double x,y;} NSPoint; typedef struct {double width,height;} NSSize; typedef struct {NSPoint origin; NSSize size;} NSRect;
 #define nil ((id)0)
@@ -73,10 +76,45 @@ static int hubThumbnail(NSString *path) {
     if(!jpeg || jpeg.length>1048576) return 1;
     return fwrite(jpeg.bytes,1,jpeg.length,stdout)==jpeg.length ? 0 : 1;
 }
+// Only mounted, writable, local physical USB volumes are offered to the UI.
+static NSArray *hubUSBVolumes(void) {
+    NSMutableArray *out=[NSMutableArray array];
+    NSArray *keys=@[NSURLVolumeIsLocalKey,NSURLVolumeIsInternalKey,NSURLVolumeIsReadOnlyKey,NSURLVolumeNameKey];
+    for(NSURL *url in [NSFileManager.defaultManager mountedVolumeURLsIncludingResourceValuesForKeys:keys options:NSVolumeEnumerationSkipHiddenVolumes]){
+        NSString *path=url.path;
+        if(![path hasPrefix:@"/Volumes/"] || path.pathComponents.count!=3) continue;
+        NSDictionary *res=[url resourceValuesForKeys:keys error:NULL];
+        if(![res[NSURLVolumeIsLocalKey] boolValue] || [res[NSURLVolumeIsInternalKey] boolValue] || [res[NSURLVolumeIsReadOnlyKey] boolValue]) continue;
+        @try {
+            NSTask *disk=[NSTask new];
+            disk.launchPath=@"/usr/sbin/diskutil";disk.arguments=@[@"info",@"-plist",path];
+            NSPipe *pipe=[NSPipe pipe];disk.standardOutput=pipe;disk.standardError=[NSFileHandle fileHandleWithNullDevice];
+            [disk launch];NSData *data=[[pipe fileHandleForReading] readDataToEndOfFile];[disk waitUntilExit];
+            if(disk.terminationStatus!=0) continue;
+            NSDictionary *info=[NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:NULL];
+            if(![info isKindOfClass:NSDictionary.class] || ![info[@"BusProtocol"] isKindOfClass:NSString.class] || [info[@"BusProtocol"] caseInsensitiveCompare:@"USB"]!=NSOrderedSame || [info[@"Internal"] boolValue] || [info[@"ReadOnlyVolume"] boolValue]) continue;
+            NSString *dev=info[@"DeviceIdentifier"],*mount=info[@"MountPoint"];
+            if(![dev isKindOfClass:NSString.class] || ![mount isEqualToString:path]) continue;
+            NSString *uuid=info[@"VolumeUUID"] ?: info[@"DiskUUID"] ?: @"";
+            NSString *format=info[@"FilesystemType"] ?: @"";
+            [out addObject:@{@"id":dev,@"path":path,@"name":res[NSURLVolumeNameKey] ?: path.lastPathComponent,@"uuid":uuid,@"format":format}];
+        } @catch(NSException *exception) { continue; }
+    }
+    return out;
+}
 static int hubControl(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc < 3) return 2;
         NSString *action = [NSString stringWithUTF8String:argv[2]];
+        if ([action isEqualToString:@"volumes"]) {
+            NSData *json=[NSJSONSerialization dataWithJSONObject:hubUSBVolumes() options:0 error:NULL];
+            if(!json) return 1;
+            return fwrite(json.bytes,1,json.length,stdout)==json.length ? 0 : 1;
+        }
+        if ([action isEqualToString:@"publish"] && argc==5) {
+            // Atomic, exclusive rename on the same volume; never overwrite a file.
+            return renamex_np(argv[3],argv[4],RENAME_EXCL)==0 ? 0 : 1;
+        }
         if ([action isEqualToString:@"thumbnail"] && argc == 4) return hubThumbnail([NSString stringWithUTF8String:argv[3]]);
         if ([action isEqualToString:@"list"]) {
             NSMutableArray *list = [NSMutableArray array];
@@ -122,6 +160,7 @@ static NSTask *task;
 @property(nonatomic) BOOL fullscreenTransition;
 @property(nonatomic) BOOL playerFullscreen;
 @property(nonatomic) BOOL playerActive;
+@property(nonatomic) BOOL usbActive;
 @property(nonatomic) BOOL closePending;
 #else
 @interface FHDelegate:NSObject
@@ -137,6 +176,11 @@ static NSTask *task;
     [NSApp replyToApplicationShouldTerminate:YES];
 }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    if (self.usbActive) {
+        NSAlert *alert=[NSAlert new];alert.messageText=@"Идёт копирование на флешку";
+        alert.informativeText=@"Дождитесь окончания копирования и сообщения о безопасном извлечении.";
+        [alert runModal];return NSTerminateCancel;
+    }
     if (!self.playerActive || !self.webView || ![task isRunning]) return NSTerminateNow;
     if(self.closePending) return NSTerminateLater;
     self.closePending=YES;
@@ -165,6 +209,9 @@ static NSTask *task;
             [NSApp replyToApplicationShouldTerminate:NO];
         }
         return;
+    }
+    if ([message.name isEqualToString:@"hubUSBActive"]) {
+        self.usbActive=[message.body boolValue];return;
     }
     if ([message.name isEqualToString:@"hubPlayerActive"]) {
         self.playerActive=[message.body boolValue];
@@ -206,7 +253,21 @@ static NSTask *task;
 @end
 int main(int argc, const char *argv[]){ @autoreleasepool {
 #if __has_include(<Cocoa/Cocoa.h>)
- if(argc>1 && strcmp(argv[1],"--hub-desktop-control-v1")==0) return hubControl(argc,argv);
+ if(argc>1 && strcmp(argv[1],"--hub-desktop-control-v1")==0) {
+     // Helpers never create an ordinary Dock application.
+     [[NSApplication sharedApplication] setActivationPolicy:NSApplicationActivationPolicyProhibited];
+     return hubControl(argc,argv);
+ }
+ // Kernel releases the lock on exit/crash. A second launcher cannot start
+ // another engine or create another ordinary Dock application.
+ NSString *support=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Family Hub"];
+ [NSFileManager.defaultManager createDirectoryAtPath:support withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:NULL];
+ NSString *lockPath=[support stringByAppendingPathComponent:@"launcher.lock"];
+ int instanceFD=open(lockPath.fileSystemRepresentation,O_CREAT|O_RDWR|O_NOFOLLOW,0600);
+ if(instanceFD<0) return 1;
+ fcntl(instanceFD,F_SETFD,FD_CLOEXEC);
+ if(flock(instanceFD,LOCK_EX|LOCK_NB)!=0){close(instanceFD);return 0;}
+
 #endif
  NSApplication *app=[NSApplication sharedApplication]; [app setActivationPolicy:0]; FHDelegate *delegate=[FHDelegate new]; [app setDelegate:delegate];
  NSMenu *bar=[[NSMenu alloc] initWithTitle:@"Family Hub"]; NSMenuItem *root=[[NSMenuItem alloc] initWithTitle:@"Family Hub" action:0 keyEquivalent:@""]; [bar addItem:root]; NSMenu *menu=[[NSMenu alloc] initWithTitle:@"Family Hub"]; [menu addItem:[[NSMenuItem alloc] initWithTitle:@"Закрыть Family Hub" action:@selector(terminate:) keyEquivalent:@"q"]]; [root setSubmenu:menu];
@@ -232,6 +293,7 @@ int main(int argc, const char *argv[]){ @autoreleasepool {
  [configuration.userContentController addScriptMessageHandler:delegate name:@"hubPlayerFullscreen"];
  [configuration.userContentController addScriptMessageHandler:delegate name:@"hubPlayerActive"];
  [configuration.userContentController addScriptMessageHandler:delegate name:@"hubCloseSaved"];
+ [configuration.userContentController addScriptMessageHandler:delegate name:@"hubUSBActive"];
  win.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
  win.delegate=delegate; delegate.window=win;
 #endif
@@ -240,12 +302,12 @@ int main(int argc, const char *argv[]){ @autoreleasepool {
  delegate.webView=view;
  // Escape is handled before WebKit's native video controls can consume it.
  [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event){
-     if(event.keyCode==49 && delegate.playerActive && event.window==win &&
+     if(event.keyCode==49 && delegate.playerActive && !delegate.usbActive && event.window==win &&
         !(event.modifierFlags & (NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption|NSEventModifierFlagShift))){
          if(!event.isARepeat) [view evaluateJavaScript:@"window.hubTogglePlayback && window.hubTogglePlayback()" completionHandler:nil];
          return nil;
      }
-     if(delegate.playerActive && event.window==win && event.keyCode>=123 && event.keyCode<=126 &&
+     if(delegate.playerActive && !delegate.usbActive && event.window==win && event.keyCode>=123 && event.keyCode<=126 &&
         !(event.modifierFlags & (NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption|NSEventModifierFlagShift))){
          NSString *key=event.keyCode==123?@"ArrowLeft":event.keyCode==124?@"ArrowRight":event.keyCode==125?@"ArrowDown":@"ArrowUp";
          NSString *js=[NSString stringWithFormat:@"window.hubPlayerArrow && window.hubPlayerArrow('%@')",key];
