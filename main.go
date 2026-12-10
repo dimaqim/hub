@@ -32,7 +32,7 @@ import (
 
 //go:embed index.html
 var page []byte
-var buildVersion = "1.2.17"
+var buildVersion = "1.2.18"
 var nativeLauncherB64 string // populated only by the signed release build
 var home, base, library, legacyLibrary string
 var httpClient = &http.Client{Timeout: 10 * time.Minute}
@@ -989,7 +989,7 @@ func serve() (string, func(), error) {
 		if route == "api/state" && r.Method == "GET" {
 			s := config()
 			s.Token = ""
-			jsonOut(w, map[string]any{"settings": s, "connected": fileExists(conf()), "status": statusNow(), "movies": movies(), "folders": libraryFolders(), "free": space(), "iina": iinaBundle() != "", "rustdesk": appInstalled("RustDesk"), "telegram": appInstalled("Telegram") || appInstalled("Telegram Desktop"), "agent": fileExists(agentPath()), "updateStatus": updateStatusText(), "updateFast": fastUpdateMode()})
+			jsonOut(w, map[string]any{"settings": s, "connected": fileExists(conf()), "status": statusNow(), "movies": movies(), "folders": libraryFolders(), "free": space(), "iina": iinaBundle() != "", "rustdesk": appInstalled("RustDesk"), "telegram": appInstalled("Telegram") || appInstalled("Telegram Desktop"), "agent": fileExists(agentPath()), "updateStatus": updateStatusText(), "updateFast": fastUpdateMode(), "signingStatus": stableSigningStatus()})
 			return
 		}
 		if route == "api/usb-volumes" && r.Method == "GET" {
@@ -1214,6 +1214,12 @@ func serve() (string, func(), error) {
 				return
 			}
 			result(w, nil)
+		case "mac-settings":
+			result(w,exec.Command("/usr/bin/open","-b","com.apple.systempreferences").Run())
+		case "keychain-access":
+			result(w,exec.Command("/usr/bin/open","-b","com.apple.keychainaccess").Run())
+		case "stable-signing":
+			result(w,requestStableSigning())
 		case "browser":
 			result(w, open("-a","Safari"))
 		case "youtube":
