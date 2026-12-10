@@ -39,7 +39,7 @@ const nativeEditMarker = "Contents/Resources/HubNativeEdit-v1"
 func needsNativeRepair(cur int64) bool {
 	if cur < nativeEditVersion { return false }
 	_, e := os.Stat(filepath.Join(app, nativeEditMarker))
-	return e != nil
+	return e != nil || needsSigningRepair()
 }
 
 func shouldInstall(v, cur int64, repair bool) bool {
@@ -399,6 +399,9 @@ func install(m Manifest) (err error) {
 	if len(pids(`^/Applications/Family Hub[.]app/Contents/MacOS/familyhub-engine play( |$)`)) > 0 {
 		return errors.New("идёт просмотр фильма")
 	}
+	identity,e:=signingIdentity()
+	if e!=nil{return e}
+	if e=verifyLocalIdentity(identity);e!=nil{return e}
 	if e = verifiedFile(filepath.Join(dir, "pending-engine"), m); e != nil {
 		return e
 	}
@@ -436,7 +439,7 @@ func install(m Manifest) (err error) {
 			return e
 		}
 	}
-	if e = cmd("/usr/bin/codesign", "--force", "--sign", "-", target); e != nil {
+	if e = signHubCode(target,"local.familyhub.engine",identity); e != nil {
 		return e
 	}
 	// The engine's signature and original SHA-256 were verified before staging.
@@ -448,12 +451,19 @@ func install(m Manifest) (err error) {
 		if err != nil { return err }
 		nativeTarget := filepath.Join(stage, "Contents", "MacOS", "FamilyHub")
 		if e = atomic(nativeTarget, bin, 0755); e != nil { return e }
-		if e = cmd("/usr/bin/codesign", "--force", "--sign", "-", nativeTarget); e != nil { return e }
+		if e = signHubCode(nativeTarget,"local.familyhub.launcher",identity); e != nil { return e }
 		marker := filepath.Join(stage, nativeEditMarker)
 		if e = os.MkdirAll(filepath.Dir(marker), 0755); e != nil { return e }
 		if e = atomic(marker, []byte("1\n"), 0644); e != nil { return e }
 	}
-	if e = cmd("/usr/bin/codesign", "--force", "--sign", "-", stage); e != nil {
+	if identity!=""{
+		marker:=filepath.Join(stage,signingMarker)
+		if e=os.MkdirAll(filepath.Dir(marker),0755);e!=nil{return e}
+		if e=atomic(marker,[]byte(identity+"\n"),0644);e!=nil{return e}
+	}
+	bundleID:=out("/usr/libexec/PlistBuddy","-c","Print :CFBundleIdentifier",p)
+	if identity!=""&&!signingIdentifierRE.MatchString(bundleID){return errors.New("Не удалось определить исходный идентификатор Hub")}
+	if e = signHubCode(stage,bundleID,identity); e != nil {
 		return e
 	}
 	if e = cmd("/usr/bin/codesign", "--verify", "--deep", "--strict", stage); e != nil {
@@ -507,7 +517,7 @@ func install(m Manifest) (err error) {
 		return e
 	}
 	clearPending()
-	status("Hub " + m.Version + " установлен.")
+	if identity!=""{status("Hub "+m.Version+" установлен с постоянной подписью.")}else{status("Hub " + m.Version + " установлен.")}
 	return nil
 }
 func fastMode() bool {
