@@ -679,7 +679,6 @@ func launchDetached(args ...string) error {
 }
 func progressMap() map[string]Progress {
 	m := map[string]Progress{}
-	_ = recoverPlaybackCheckpoint()
 	read("progress.json", &m)
 	if m == nil {
 		m = map[string]Progress{}
@@ -749,6 +748,7 @@ type Media struct {
 }
 
 func movies() []Media {
+	_ = recoverPlaybackCheckpoint()
 	m := progressMap()
 	out := []Media{}
 	if checkDirectoryRoot(library) != nil { return out }
@@ -1365,7 +1365,7 @@ func main() {
 				}
 				defer close()
 				os.WriteFile(args[1], []byte(u), 0600)
-				go migrateAtStartup()
+				go func(){_ = recoverPlaybackCheckpoint(); migrateAtStartup()}()
 				go ensureQuietUpdater()
 				select {}
 			}
