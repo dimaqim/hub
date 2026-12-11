@@ -39,6 +39,10 @@ jobs:
         run: go test ./...
       - name: Playback UI regression tests
         run: node scripts/test-playback.cjs
+      - name: Fn gesture regression tests
+        run: |
+          clang -std=c11 -Wall -Wextra -Werror native/fn_hotkey_test.c -o /tmp/hub-fn-test
+          /tmp/hub-fn-test
       - name: Build Intel macOS
         if: steps.version.outputs.publish == 'true'
         env:
