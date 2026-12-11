@@ -29,10 +29,8 @@ static NSData *hubHIDRun(NSArray<NSString *> *args){
         return task.terminationStatus==0?out:nil;
     }@catch(NSException *e){return nil;}
 }
-static NSArray<NSDictionary *> *hubHIDRead(void){
-    NSData *data=hubHIDRun(@[@"property",@"--matching",hubHIDMatch,@"--get",@"UserKeyMapping"]);
-    if(!data)return nil;
-    NSString *s=[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+static NSArray<NSDictionary *> *hubHIDParse(NSString *s){
+    if(!s)return nil;
     s=[s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if([s isEqualToString:@"(null)"]||[s isEqualToString:@"null"])return @[];
     id list=[NSPropertyListSerialization propertyListWithData:[s dataUsingEncoding:NSUTF8StringEncoding] options:NSPropertyListImmutable format:NULL error:NULL];
@@ -45,6 +43,10 @@ static NSArray<NSDictionary *> *hubHIDRead(void){
         [out addObject:@{hubHIDSrc:@([a longLongValue]),hubHIDDst:@([b longLongValue])}];
     }
     return out;
+}
+static NSArray<NSDictionary *> *hubHIDRead(void){
+    NSData *data=hubHIDRun(@[@"property",@"--matching",hubHIDMatch,@"--get",@"UserKeyMapping"]);
+    return data?hubHIDParse([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]):nil;
 }
 static NSArray *hubHIDMerge(NSArray *current,BOOL enable){
     if(!current)return nil;
