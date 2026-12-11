@@ -110,6 +110,8 @@ static int hubControl(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc < 3) return 2;
         NSString *action = [NSString stringWithUTF8String:argv[2]];
+        if ([action isEqualToString:@"direct-keys"]) return hubDirectKeys(YES);
+        if ([action isEqualToString:@"direct-restore"]) return hubDirectKeys(NO);
         if ([action isEqualToString:@"volumes"]) {
             NSData *json=[NSJSONSerialization dataWithJSONObject:hubUSBVolumes() options:0 error:NULL];
             if(!json) return 1;
