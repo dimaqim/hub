@@ -8,6 +8,7 @@ import (
  "os/exec"
  "path/filepath"
  "runtime"
+ "strings"
  "time"
 )
 
@@ -36,8 +37,8 @@ const fnInfoPlist = `<?xml version="1.0" encoding="UTF-8"?>
 <key>CFBundleName</key><string>Hub Keyboard</string>
 <key>CFBundleDisplayName</key><string>Hub Keyboard</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleShortVersionString</key><string>2.0</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>LSUIElement</key><true/>
 </dict></plist>`
@@ -48,13 +49,17 @@ func fnCommand(name string,args ...string) error {
  return nil
 }
 
-// Install once. Keep the helper's executable and signature unchanged across
-// normal Hub releases, so an input-monitoring grant is not needlessly invalidated.
+// Replace only on an explicit helper version change, not every Hub update.
+func fnInstalledV2() bool {
+ b,e:=exec.Command("/usr/libexec/PlistBuddy","-c","Print :CFBundleVersion",filepath.Join(fnBundle(),"Contents","Info.plist")).Output()
+ return e==nil&&strings.TrimSpace(string(b))=="2"
+}
 func installFnBundle() (bool,error) {
- if fileExists(fnExecutable()) {
-  return false,fnCommand("/usr/bin/codesign","--verify","--strict",fnBundle())
- }
- if _,e:=os.Lstat(fnBundle());e==nil{return false,errors.New("Не удалось проверить существующую службу Hub Keyboard")}
+ existing:=fileExists(fnExecutable())
+ if existing {
+  if e:=fnCommand("/usr/bin/codesign","--verify","--strict",fnBundle());e!=nil{return false,e}
+  if fnInstalledV2(){return false,nil}
+ }else if _,e:=os.Lstat(fnBundle());e==nil{return false,errors.New("Не удалось проверить существующую службу Hub Keyboard")}
  source:=filepath.Join(appPath(),"Contents","MacOS","FamilyHub")
  if e:=fnCommand("/usr/bin/codesign","--verify","--strict",source);e!=nil{return false,e}
  binary,e:=os.ReadFile(source)
@@ -69,7 +74,26 @@ func installFnBundle() (bool,error) {
  if e=os.WriteFile(filepath.Join(stage,"Contents","Info.plist"),[]byte(fnInfoPlist),0600);e!=nil{return false,e}
  if e=fnCommand("/usr/bin/codesign","--force","--sign","-","--identifier",fnLabel,stage);e!=nil{return false,e}
  if e=fnCommand("/usr/bin/codesign","--verify","--strict",stage);e!=nil{return false,e}
- if e=os.Rename(stage,fnBundle());e!=nil{return false,e}
+ if existing{
+  loaded:=exec.Command("/bin/launchctl","print",fnDomain()+"/"+fnLabel).Run()==nil
+  if loaded{if e=fnCommand("/bin/launchctl","bootout",fnDomain()+"/"+fnLabel);e!=nil{return false,e}}
+  backup:=filepath.Join(work,"Previous Hub Keyboard.app")
+  if e=os.Rename(fnBundle(),backup);e!=nil{
+   if loaded{_ = fnCommand("/bin/launchctl","bootstrap",fnDomain(),fnPlist())}
+   return false,e
+  }
+  if e=os.Rename(stage,fnBundle());e!=nil{
+   if restore:=os.Rename(backup,fnBundle());restore!=nil{
+    // Preserve the backup outside the deferred temporary-directory cleanup.
+    saved:=filepath.Join(base,"Hub Keyboard recovery.app")
+    if move:=os.Rename(backup,saved);move!=nil{return false,fmt.Errorf("Не удалось восстановить службу: %w; %v",restore,move)}
+    return false,fmt.Errorf("Резервная копия службы сохранена: %w",restore)
+   }
+   if loaded{_ = fnCommand("/bin/launchctl","bootstrap",fnDomain(),fnPlist())}
+   return false,e
+  }
+ }else if e=os.Rename(stage,fnBundle());e!=nil{return false,e}
+ _=os.Remove(filepath.Join(base,"fn-status.json"))
  return true,nil
 }
 func ensureFnKeyboard() error {
@@ -103,6 +127,7 @@ func toggleFnKeyboard(on bool) error {
  if exec.Command("/bin/launchctl","print",fnDomain()+"/"+fnLabel).Run()==nil{
   if e=fnCommand("/bin/launchctl","bootout",fnDomain()+"/"+fnLabel);e!=nil{return e}
  }
+ if fnInstalledV2(){if e=fnCommand(fnExecutable(),"--hub-fn-restore-v2");e!=nil{return fmt.Errorf("Служба остановлена, но не удалось восстановить клавиши: %w",e)}}
  if e=os.Remove(fnPlist());e!=nil&&!os.IsNotExist(e){return e}
  return nil
 }
@@ -112,7 +137,8 @@ func fnKeyboardStatus() string {
  b,e:=os.ReadFile(filepath.Join(base,"fn-status.json"))
  if e==nil&&json.Unmarshal(b,&s)==nil&&time.Now().Unix()-s.At<20&&s.At<=time.Now().Unix()+5{
   switch s.State{
-  case "ready":return "Включено. Fn закрывает активную программу."
+  case "ready-v2":return "Включено: Fn — закрыть; F3 — кинотеатр; F4 — Telegram; F7 — YouTube."
+  case "ready","fn-only":return "Fn работает. F3/F4/F7 ещё не переназначены. Проверьте разрешения и конфликтующие настройки клавиатуры."
   case "permission":return "Нужно разрешение macOS: Мониторинг ввода → Hub Keyboard."
   case "unavailable":return "Мониторинг недоступен. Проверьте разрешение и перезапустите службу."
   }
