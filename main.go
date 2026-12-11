@@ -32,7 +32,7 @@ import (
 
 //go:embed index.html
 var page []byte
-var buildVersion = "1.2.21"
+var buildVersion = "1.2.22"
 var nativeLauncherB64 string // populated only by the signed release build
 var home, base, library, legacyLibrary string
 var httpClient = &http.Client{Timeout: 10 * time.Minute}
@@ -1233,6 +1233,8 @@ func serve() (string, func(), error) {
 			result(w, nil)
 		case "fn-keyboard":
 			result(w,toggleFnKeyboard(data.On))
+		case "fn-repair":
+			result(w,repairFnKeyboard())
 		case "fn-permission":
 			result(w,fnPrivacySettings())
 		case "fn-reveal":
