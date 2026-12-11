@@ -102,8 +102,8 @@ static void hubHIDSchedule(BOOL enable){
     hubHIDBusy=YES;
     dispatch_async(hubHIDQueue,^{
         BOOL ok=hubHIDSet(enable);
-        if(enable&&!ok)hubHIDSet(NO);
         NSString *detail=[hubHIDLastError copy];
+        if(enable&&!ok)hubHIDSet(NO);
         dispatch_async(dispatch_get_main_queue(),^{
             hubHIDBusy=NO;hubFKeysChecked=hubFnNow();
             hubFKeysReady=enable&&ok&&hubHIDWant&&hubListening;
