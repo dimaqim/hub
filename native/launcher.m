@@ -307,6 +307,7 @@ static NSTask *task;
 int main(int argc, const char *argv[]){ @autoreleasepool {
 #if __has_include(<Cocoa/Cocoa.h>)
  if(argc>1 && strcmp(argv[1],"--hub-fn-agent-v1")==0) return hubFnAgent();
+ if(argc>1 && strcmp(argv[1],"--hub-fn-restore-v2")==0) return hubHIDSet(NO)?0:1;
  if(argc>1 && strcmp(argv[1],"--hub-desktop-control-v1")==0) {
      // Helpers never create an ordinary Dock application.
      [[NSApplication sharedApplication] setActivationPolicy:NSApplicationActivationPolicyProhibited];
