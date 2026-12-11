@@ -9,6 +9,7 @@ import (
  "path/filepath"
  "runtime"
  "strings"
+ "strconv"
  "time"
 )
 
@@ -66,7 +67,8 @@ func installFnBundle() (bool,error) {
  if e!=nil{return false,e}
  work,e:=os.MkdirTemp(base,".fn-install-")
  if e!=nil{return false,e}
- defer os.RemoveAll(work)
+ cleanup:=true
+ defer func(){if cleanup{_ = os.RemoveAll(work)}}()
  stage:=filepath.Join(work,"Hub Keyboard.app")
  mac:=filepath.Join(stage,"Contents","MacOS")
  if e=os.MkdirAll(mac,0700);e!=nil{return false,e}
@@ -86,7 +88,7 @@ func installFnBundle() (bool,error) {
    if restore:=os.Rename(backup,fnBundle());restore!=nil{
     // Preserve the backup outside the deferred temporary-directory cleanup.
     saved:=filepath.Join(base,"Hub Keyboard recovery.app")
-    if move:=os.Rename(backup,saved);move!=nil{return false,fmt.Errorf("Не удалось восстановить службу: %w; %v",restore,move)}
+    if move:=os.Rename(backup,saved);move!=nil{cleanup=false;return false,fmt.Errorf("Резервная копия сохранена в %s: %w; %v",backup,restore,move)}
     return false,fmt.Errorf("Резервная копия службы сохранена: %w",restore)
    }
    if loaded{_ = fnCommand("/bin/launchctl","bootstrap",fnDomain(),fnPlist())}
@@ -152,4 +154,16 @@ func configureFnKeyboardAtStartup(){
 func fnPrivacySettings() error {
  if !fileExists(fnExecutable()){return errors.New("Сначала включите службу клавиатуры")}
  return open("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")
+}
+
+// A short-lived local signal lets a running or newly opened Hub go straight
+// to the cinema. No URL or command is supplied by the caller.
+func consumeCinemaRequest() bool {
+ path:=filepath.Join(base,"open-cinema")
+ b,e:=os.ReadFile(path)
+ if e!=nil{return false}
+ if e=os.Remove(path);e!=nil{return false}
+ at,e:=strconv.ParseInt(strings.TrimSpace(string(b)),10,64)
+ now:=time.Now().Unix()
+ return e==nil&&at<=now+5&&at>=now-120
 }
