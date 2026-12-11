@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <stdlib.h>
+#include "fn_agent.h"
 #else
 typedef signed char BOOL; typedef unsigned long NSUInteger; typedef long NSInteger; typedef double CGFloat; typedef struct {double x,y;} NSPoint; typedef struct {double width,height;} NSSize; typedef struct {NSPoint origin; NSSize size;} NSRect;
 #define nil ((id)0)
@@ -305,6 +306,7 @@ static NSTask *task;
 @end
 int main(int argc, const char *argv[]){ @autoreleasepool {
 #if __has_include(<Cocoa/Cocoa.h>)
+ if(argc>1 && strcmp(argv[1],"--hub-fn-agent-v1")==0) return hubFnAgent();
  if(argc>1 && strcmp(argv[1],"--hub-desktop-control-v1")==0) {
      // Helpers never create an ordinary Dock application.
      [[NSApplication sharedApplication] setActivationPolicy:NSApplicationActivationPolicyProhibited];
