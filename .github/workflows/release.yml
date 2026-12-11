@@ -43,6 +43,8 @@ jobs:
         run: |
           clang -std=c11 -Wall -Wextra -Werror native/fn_hotkey_test.c -o /tmp/hub-fn-test
           /tmp/hub-fn-test
+          clang -fobjc-arc -framework Foundation native/fn_remap_test.m -o /tmp/hub-remap-test
+          /tmp/hub-remap-test
       - name: Build Intel macOS
         if: steps.version.outputs.publish == 'true'
         env:
