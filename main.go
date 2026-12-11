@@ -32,7 +32,7 @@ import (
 
 //go:embed index.html
 var page []byte
-var buildVersion = "1.2.19"
+var buildVersion = "1.2.20"
 var nativeLauncherB64 string // populated only by the signed release build
 var home, base, library, legacyLibrary string
 var httpClient = &http.Client{Timeout: 10 * time.Minute}
@@ -1001,7 +1001,7 @@ func serve() (string, func(), error) {
 		if route == "api/state" && r.Method == "GET" {
 			s := config()
 			s.Token = ""
-			jsonOut(w, map[string]any{"settings": s, "connected": fileExists(conf()), "status": statusNow(), "movies": movies(), "folders": libraryFolders(), "free": space(), "iina": iinaBundle() != "", "rustdesk": appInstalled("RustDesk"), "telegram": appInstalled("Telegram") || appInstalled("Telegram Desktop"), "agent": fileExists(agentPath()), "updateStatus": updateStatusText(), "updateFast": fastUpdateMode(), "signingStatus": stableSigningStatus()})
+			jsonOut(w, map[string]any{"settings": s, "connected": fileExists(conf()), "status": statusNow(), "movies": movies(), "folders": libraryFolders(), "free": space(), "iina": iinaBundle() != "", "rustdesk": appInstalled("RustDesk"), "telegram": appInstalled("Telegram") || appInstalled("Telegram Desktop"), "agent": fileExists(agentPath()), "updateStatus": updateStatusText(), "updateFast": fastUpdateMode(), "signingStatus": stableSigningStatus(), "fnStatus": fnKeyboardStatus(), "fnEnabled": !fileExists(fnDisabled())})
 			return
 		}
 		if route == "api/usb-volumes" && r.Method == "GET" {
@@ -1227,6 +1227,12 @@ func serve() (string, func(), error) {
 				return
 			}
 			result(w, nil)
+		case "fn-keyboard":
+			result(w,toggleFnKeyboard(data.On))
+		case "fn-permission":
+			result(w,fnPrivacySettings())
+		case "fn-reveal":
+			result(w,exec.Command("/usr/bin/open","-R",fnBundle()).Run())
 		case "mac-settings":
 			result(w,exec.Command("/usr/bin/open","-b","com.apple.systempreferences").Run())
 		case "keychain-access":
@@ -1367,6 +1373,7 @@ func main() {
 				os.WriteFile(args[1], []byte(u), 0600)
 				go func(){_ = recoverPlaybackCheckpoint(); migrateAtStartup()}()
 				go ensureQuietUpdater()
+				go configureFnKeyboardAtStartup()
 				select {}
 			}
 			return
