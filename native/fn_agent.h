@@ -117,7 +117,7 @@ static void hubFnPoll(void) {
     if(hubFnTap&&!CGEventTapIsEnabled(hubFnTap)){hubFnReset(&hubFnGesture);CGEventTapEnable(hubFnTap,true);}
     BOOL listening=hubFnTap&&CGEventTapIsEnabled(hubFnTap);
     if(listening&&(hubFKeysChecked==0||hubFnNow()-hubFKeysChecked>=20000)){
-        hubFKeysReady=hubHIDSet(YES);hubFKeysChecked=hubFnNow();
+        hubFKeysReady=hubHIDSet(YES);if(!hubFKeysReady)hubHIDSet(NO);hubFKeysChecked=hubFnNow();
     }else if(!listening&&hubFKeysReady){hubHIDSet(NO);hubFKeysReady=NO;}
     hubFnStatus(listening?(hubFKeysReady?@"ready-v2":@"fn-only"):@"unavailable");
 }
