@@ -38,8 +38,8 @@ const fnInfoPlist = `<?xml version="1.0" encoding="UTF-8"?>
 <key>CFBundleName</key><string>Hub Keyboard</string>
 <key>CFBundleDisplayName</key><string>Hub Keyboard</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>2</string>
-<key>CFBundleShortVersionString</key><string>2.0</string>
+<key>CFBundleVersion</key><string>3</string>
+<key>CFBundleShortVersionString</key><string>3.0</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>LSUIElement</key><true/>
 </dict></plist>`
@@ -51,15 +51,15 @@ func fnCommand(name string,args ...string) error {
 }
 
 // Replace only on an explicit helper version change, not every Hub update.
-func fnInstalledV2() bool {
+func fnInstalledVersion() string {
  b,e:=exec.Command("/usr/libexec/PlistBuddy","-c","Print :CFBundleVersion",filepath.Join(fnBundle(),"Contents","Info.plist")).Output()
- return e==nil&&strings.TrimSpace(string(b))=="2"
+ if e!=nil{return ""};return strings.TrimSpace(string(b))
 }
 func installFnBundle() (bool,error) {
  existing:=fileExists(fnExecutable())
  if existing {
   if e:=fnCommand("/usr/bin/codesign","--verify","--strict",fnBundle());e!=nil{return false,e}
-  if fnInstalledV2(){return false,nil}
+  if fnInstalledVersion()=="3"{return false,nil}
  }else if _,e:=os.Lstat(fnBundle());e==nil{return false,errors.New("Не удалось проверить существующую службу Hub Keyboard")}
  source:=filepath.Join(appPath(),"Contents","MacOS","FamilyHub")
  if e:=fnCommand("/usr/bin/codesign","--verify","--strict",source);e!=nil{return false,e}
@@ -129,19 +129,19 @@ func toggleFnKeyboard(on bool) error {
  if exec.Command("/bin/launchctl","print",fnDomain()+"/"+fnLabel).Run()==nil{
   if e=fnCommand("/bin/launchctl","bootout",fnDomain()+"/"+fnLabel);e!=nil{return e}
  }
- if fnInstalledV2(){if e=fnCommand(fnExecutable(),"--hub-fn-restore-v2");e!=nil{return fmt.Errorf("Служба остановлена, но не удалось восстановить клавиши: %w",e)}}
+ if fnInstalledVersion()=="2"||fnInstalledVersion()=="3"{if e=fnCommand(fnExecutable(),"--hub-fn-restore-v2");e!=nil{return fmt.Errorf("Служба остановлена, но не удалось восстановить клавиши: %w",e)}}
  if e=os.Remove(fnPlist());e!=nil&&!os.IsNotExist(e){return e}
  return nil
 }
 func fnKeyboardStatus() string {
  if fileExists(fnDisabled()){return "Выключено"}
- var s struct{State string;At int64}
+ var s struct{State string;At int64;Version int;Fn bool;Keys bool;Detail string}
  b,e:=os.ReadFile(filepath.Join(base,"fn-status.json"))
  if e==nil&&json.Unmarshal(b,&s)==nil&&time.Now().Unix()-s.At<20&&s.At<=time.Now().Unix()+5{
   switch s.State{
-  case "ready-v2":return "Включено: Fn — закрыть; F3 — кинотеатр; F4 — Telegram; F7 — YouTube."
-  case "ready","fn-only":return "Fn работает. F3/F4/F7 ещё не переназначены. Проверьте разрешения и конфликтующие настройки клавиатуры."
-  case "permission":return "Нужно разрешение macOS: Мониторинг ввода → Hub Keyboard."
+  case "ready-v3":return "Служба v3 активна. Fn подключён, назначения F3/F4/F7 подтверждены macOS. Проверьте клавиши."
+  case "ready","ready-v2","fn-only":return "Мониторинг Fn подключён. F3/F4/F7: "+s.Detail+" Если не работают, нажмите «Перезапустить службу»."
+  case "permission":return "Нет действующего разрешения macOS. Удалите старую запись Hub Keyboard из «Мониторинга ввода», добавьте текущую службу и нажмите «Перезапустить службу»."
   case "unavailable":return "Мониторинг недоступен. Проверьте разрешение и перезапустите службу."
   }
  }
@@ -150,6 +150,17 @@ func fnKeyboardStatus() string {
 }
 func configureFnKeyboardAtStartup(){
  if e:=ensureFnKeyboard();e!=nil{_ = os.WriteFile(filepath.Join(base,"fn-install-error.txt"),[]byte(e.Error()),0600)}else{_ = os.Remove(filepath.Join(base,"fn-install-error.txt"))}
+}
+func repairFnKeyboard() error {
+ if runtime.GOOS!="darwin"||runtime.GOARCH!="amd64"{return errors.New("Только установленный Intel Hub")}
+ if fileExists(fnDisabled()){return errors.New("Сначала включите горячие клавиши")}
+ if e:=ensureFnKeyboard();e!=nil{return e}
+ unlock,e:=lock("fn-install",false)
+ if e!=nil{return e}
+ defer unlock()
+ _=os.Remove(filepath.Join(base,"fn-status.json"))
+ if e=os.WriteFile(fnRequestPath(),[]byte("1"),0600);e!=nil{return e}
+ return fnCommand("/bin/launchctl","kickstart","-k",fnDomain()+"/"+fnLabel)
 }
 func fnPrivacySettings() error {
  if !fileExists(fnExecutable()){return errors.New("Сначала включите службу клавиатуры")}
