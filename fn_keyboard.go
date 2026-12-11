@@ -67,7 +67,7 @@ func installFnBundle() (bool,error) {
  if e=os.MkdirAll(mac,0700);e!=nil{return false,e}
  if e=os.WriteFile(filepath.Join(mac,"HubKeyboard"),binary,0700);e!=nil{return false,e}
  if e=os.WriteFile(filepath.Join(stage,"Contents","Info.plist"),[]byte(fnInfoPlist),0600);e!=nil{return false,e}
- if e=fnCommand("/usr/bin/codesign","--force","--sign","-",stage);e!=nil{return false,e}
+ if e=fnCommand("/usr/bin/codesign","--force","--sign","-","--identifier",fnLabel,stage);e!=nil{return false,e}
  if e=fnCommand("/usr/bin/codesign","--verify","--strict",stage);e!=nil{return false,e}
  if e=os.Rename(stage,fnBundle());e!=nil{return false,e}
  return true,nil
