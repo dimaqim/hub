@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include "fn_agent.h"
+#include "direct_keys.h"
 #else
 typedef signed char BOOL; typedef unsigned long NSUInteger; typedef long NSInteger; typedef double CGFloat; typedef struct {double x,y;} NSPoint; typedef struct {double width,height;} NSSize; typedef struct {NSPoint origin; NSSize size;} NSRect;
 #define nil ((id)0)
@@ -307,6 +308,8 @@ static NSTask *task;
 int main(int argc, const char *argv[]){ @autoreleasepool {
 #if __has_include(<Cocoa/Cocoa.h>)
  if(argc>1 && strcmp(argv[1],"--hub-fn-agent-v1")==0) return hubFnAgent();
+ if(argc>1 && strcmp(argv[1],"--hub-direct-keys-v1")==0) return hubDirectKeys(YES);
+ if(argc>1 && strcmp(argv[1],"--hub-direct-restore-v1")==0) return hubDirectKeys(NO);
  if(argc>1 && strcmp(argv[1],"--hub-fn-restore-v2")==0) return hubHIDSet(NO)?0:1;
  if(argc>1 && strcmp(argv[1],"--hub-desktop-control-v1")==0) {
      // Helpers never create an ordinary Dock application.
