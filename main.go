@@ -32,7 +32,7 @@ import (
 
 //go:embed index.html
 var page []byte
-var buildVersion = "1.2.22"
+var buildVersion = "1.2.23"
 var nativeLauncherB64 string // populated only by the signed release build
 var home, base, library, legacyLibrary string
 var httpClient = &http.Client{Timeout: 10 * time.Minute}
@@ -1001,7 +1001,7 @@ func serve() (string, func(), error) {
 		if route == "api/state" && r.Method == "GET" {
 			s := config()
 			s.Token = ""
-			jsonOut(w, map[string]any{"settings": s, "connected": fileExists(conf()), "status": statusNow(), "movies": movies(), "folders": libraryFolders(), "free": space(), "iina": iinaBundle() != "", "rustdesk": appInstalled("RustDesk"), "telegram": appInstalled("Telegram") || appInstalled("Telegram Desktop"), "agent": fileExists(agentPath()), "updateStatus": updateStatusText(), "updateFast": fastUpdateMode(), "signingStatus": stableSigningStatus(), "fnStatus": fnKeyboardStatus(), "fnEnabled": !fileExists(fnDisabled())})
+			jsonOut(w, map[string]any{"settings": s, "connected": fileExists(conf()), "status": statusNow(), "movies": movies(), "folders": libraryFolders(), "free": space(), "iina": iinaBundle() != "", "rustdesk": appInstalled("RustDesk"), "telegram": appInstalled("Telegram") || appInstalled("Telegram Desktop"), "agent": fileExists(agentPath()), "updateStatus": updateStatusText(), "updateFast": fastUpdateMode(), "signingStatus": stableSigningStatus(), "fnStatus": fnKeyboardStatus(), "directKeysStatus": directKeysStatus(), "fnEnabled": !fileExists(fnDisabled())})
 			return
 		}
 		if route == "api/usb-volumes" && r.Method == "GET" {
@@ -1233,6 +1233,10 @@ func serve() (string, func(), error) {
 			result(w, nil)
 		case "fn-keyboard":
 			result(w,toggleFnKeyboard(data.On))
+		case "direct-keys-repair":
+			result(w,ensureDirectKeys())
+		case "function-key-settings":
+			result(w,openFunctionKeySettings())
 		case "fn-repair":
 			result(w,repairFnKeyboard())
 		case "fn-permission":
@@ -1357,6 +1361,9 @@ func main() {
 	args := os.Args[1:]
 	if len(args) > 0 {
 		switch args[0] {
+		case "direct-keys":
+			_ = applyDirectKeys()
+			return
 		case "worker", "worker-manual":
 			if args[0]=="worker-manual" { manualWorker=true }
 			runWorker()
@@ -1380,6 +1387,7 @@ func main() {
 				go func(){_ = recoverPlaybackCheckpoint(); migrateAtStartup()}()
 				go ensureQuietUpdater()
 				go configureFnKeyboardAtStartup()
+				go configureDirectKeys()
 				select {}
 			}
 			return
