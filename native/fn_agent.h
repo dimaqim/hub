@@ -1,6 +1,7 @@
 #ifndef HUB_FN_AGENT_H
 #define HUB_FN_AGENT_H
 #import <CoreGraphics/CoreGraphics.h>
+#import <Carbon/Carbon.h>
 #include "fn_hotkey.h"
 #include "fn_remap.h"
 
@@ -17,6 +18,9 @@ static BOOL hubHIDWant=NO;
 static BOOL hubListening=NO;
 static dispatch_queue_t hubHIDQueue;
 static NSString *hubHIDDetail=@"";
+static EventHotKeyRef hubCarbonKeys[3]={NULL,NULL,NULL};
+static EventHandlerRef hubCarbonHandler=NULL;
+static BOOL hubCarbonReady=NO;
 
 static uint64_t hubFnNow(void) {
     return (uint64_t)(NSProcessInfo.processInfo.systemUptime*1000.0);
@@ -53,6 +57,31 @@ static void hubOpenShortcut(CGKeyCode key){
         }@catch(NSException *e){}
     }
 }
+// Carbon hotkeys for reserved F18/F19/F20 are independent of the Fn
+// input-monitoring grant and consume the registered hotkey at the system level.
+static OSStatus hubCarbonEvent(EventHandlerCallRef next,EventRef event,void *context){
+    EventHotKeyID id={0};
+    if(GetEventParameter(event,kEventParamDirectObject,typeEventHotKeyID,NULL,sizeof(id),NULL,&id)!=noErr||id.signature!=0x4855424b)return eventNotHandledErr;
+    if(id.id<1||id.id>3)return eventNotHandledErr;
+    if(hubFKeysReady){CGKeyCode codes[]={79,80,90};hubOpenShortcut(codes[id.id-1]);}
+    return noErr;
+}
+static void hubCarbonStop(void){
+    for(int i=0;i<3;i++){if(hubCarbonKeys[i]){UnregisterEventHotKey(hubCarbonKeys[i]);hubCarbonKeys[i]=NULL;}}
+    if(hubCarbonHandler){RemoveEventHandler(hubCarbonHandler);hubCarbonHandler=NULL;}
+    hubCarbonReady=NO;
+}
+static BOOL hubCarbonStart(void){
+    if(hubCarbonReady)return YES;
+    EventTypeSpec kind={kEventClassKeyboard,kEventHotKeyPressed};
+    if(InstallEventHandler(GetApplicationEventTarget(),hubCarbonEvent,1,&kind,NULL,&hubCarbonHandler)!=noErr)return NO;
+    UInt32 codes[]={kVK_F18,kVK_F19,kVK_F20};
+    for(UInt32 i=0;i<3;i++){
+        EventHotKeyID id={0x4855424b,i+1};
+        if(RegisterEventHotKey(codes[i],0,id,GetApplicationEventTarget(),0,&hubCarbonKeys[i])!=noErr){hubCarbonStop();return NO;}
+    }
+    hubCarbonReady=YES;return YES;
+}
 static CGEventRef hubFnEvent(CGEventTapProxy proxy,CGEventType type,CGEventRef event,void *context) {
     @autoreleasepool {
         if(type==kCGEventTapDisabledByTimeout||type==kCGEventTapDisabledByUserInput){
@@ -66,7 +95,7 @@ static CGEventRef hubFnEvent(CGEventTapProxy proxy,CGEventType type,CGEventRef e
             if(type==kCGEventKeyDown){
                 CGKeyCode code=(CGKeyCode)CGEventGetIntegerValueField(event,kCGKeyboardEventKeycode);
                 CGEventFlags mods=CGEventGetFlags(event)&(kCGEventFlagMaskCommand|kCGEventFlagMaskControl|kCGEventFlagMaskAlternate|kCGEventFlagMaskShift|kCGEventFlagMaskSecondaryFn);
-                if(((hubFKeysReady&&(code==79||code==80||code==90))||code==99||code==118||code==98)&&!mods&&!hubFnGesture.down&&!CGEventGetIntegerValueField(event,kCGKeyboardEventAutorepeat))
+                if(((!hubCarbonReady&&hubFKeysReady&&(code==79||code==80||code==90))||code==99||code==118||code==98)&&!mods&&!hubFnGesture.down&&!CGEventGetIntegerValueField(event,kCGKeyboardEventAutorepeat))
                     dispatch_async(dispatch_get_main_queue(),^{hubOpenShortcut(code);});
             }
             return event;
@@ -106,10 +135,10 @@ static void hubHIDSchedule(BOOL enable){
         if(enable&&!ok)hubHIDSet(NO);
         dispatch_async(dispatch_get_main_queue(),^{
             hubHIDBusy=NO;hubFKeysChecked=hubFnNow();
-            hubFKeysReady=enable&&ok&&hubHIDWant&&hubListening;
+            hubFKeysReady=enable&&ok&&hubHIDWant&&(hubListening||hubCarbonReady);
             hubHIDDetail=ok?@"":(detail ?: @"Не удалось проверить переназначение");
             if(hubHIDWant!=enable)hubHIDSchedule(hubHIDWant);
-            if(hubListening)hubFnStatus(hubFKeysReady?@"ready-v3":@"fn-only");
+            hubFnStatus(hubListening?(hubFKeysReady?@"ready-v3":@"fn-only"):(hubFKeysReady?@"keys-only":@"permission"));
         });
     });
 }
@@ -119,10 +148,11 @@ static void hubFnPoll(void) {
     BOOL askedByUser=[NSFileManager.defaultManager fileExistsAtPath:request];
     if(askedByUser)[NSFileManager.defaultManager removeItemAtPath:request error:NULL];
     if(disabled){
-        hubFnDetach();hubListening=NO;hubFKeysReady=NO;
+        hubFnDetach();hubCarbonStop();hubListening=NO;hubFKeysReady=NO;
         if(hubHIDWant||hubFKeysChecked==0)hubHIDSchedule(NO);
         hubFnStatus(@"disabled");return;
     }
+    hubCarbonStart();
     BOOL allowed=CGPreflightListenEventAccess();
     // Try the same listen-only session tap as the working 1.2.20 helper.
     // The creation result is authoritative; a stale preflight result must not
@@ -139,16 +169,13 @@ static void hubFnPoll(void) {
     }
     if(hubFnTap&&!CGEventTapIsEnabled(hubFnTap)){hubFnReset(&hubFnGesture);CGEventTapEnable(hubFnTap,true);}
     hubListening=hubFnTap&&CGEventTapIsEnabled(hubFnTap);
-    if(!hubListening){
+    if(!hubListening&&!hubCarbonReady){
         hubFKeysReady=NO;
         if(hubHIDWant||hubFKeysChecked==0)hubHIDSchedule(NO);
-        hubFnStatus(allowed?@"unavailable":@"permission");
-        if(askedByUser&&!allowed&&!hubFnAsked){hubFnAsked=YES;CGRequestListenEventAccess();}
-        return;
-    }
-    hubFnAsked=NO;
-    if(!hubHIDBusy&&(!hubHIDWant||hubFKeysChecked==0||hubFnNow()-hubFKeysChecked>=20000))hubHIDSchedule(YES);
-    hubFnStatus(hubFKeysReady?@"ready-v3":@"fn-only");
+    }else if(!hubHIDBusy&&(!hubHIDWant||hubFKeysChecked==0||hubFnNow()-hubFKeysChecked>=20000))hubHIDSchedule(YES);
+    if(hubListening)hubFnAsked=NO;
+    hubFnStatus(hubListening?(hubFKeysReady?@"ready-v3":@"fn-only"):(hubFKeysReady?@"keys-only":allowed?@"unavailable":@"permission"));
+    if(!hubListening&&askedByUser&&!allowed&&!hubFnAsked){hubFnAsked=YES;CGRequestListenEventAccess();}
 }
 static int hubFnAgent(void) {
     // Separate, persistent user-level helper; no Dock icon, no key logs.
@@ -164,7 +191,7 @@ static int hubFnAgent(void) {
     hubFnPoll();
     [NSTimer scheduledTimerWithTimeInterval:5.0 repeats:YES block:^(NSTimer *timer){hubFnPoll();}];
     [app run];
-    hubFnDetach();close(fd);
+    hubFnDetach();hubCarbonStop();close(fd);
     return 0;
 }
 #endif
