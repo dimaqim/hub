@@ -6,6 +6,10 @@ int main(void){@autoreleasepool{
     assert(desired.count==8);
     assert([hubHIDParse(@"(null)") count]==0);
     assert(hubHIDParse(@"unexpected output")==nil);
+    assert(hubHIDParse(@"UserKeyMapping: (null)").count==0);
+    assert([hubHIDNumber(@"0xff0100000010") isEqual:@(0xff0100000010ULL)]);
+    assert(hubHIDNumber(@"invalid")==nil);
+    assert(hubHIDNumber(@"-1")==nil);
     NSArray *other=hubHIDParse(@"({HIDKeyboardModifierMappingSrc = 30064771299; HIDKeyboardModifierMappingDst = 30064771298;})");
     assert(other.count==1);
     NSArray *merged=hubHIDMerge(other,YES);
