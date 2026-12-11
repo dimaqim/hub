@@ -140,7 +140,8 @@ func fnKeyboardStatus() string {
  if e==nil&&json.Unmarshal(b,&s)==nil&&time.Now().Unix()-s.At<20&&s.At<=time.Now().Unix()+5{
   switch s.State{
   case "ready-v3":return "Служба v3 активна. Fn подключён, назначения F3/F4/F7 подтверждены macOS. Проверьте клавиши."
-  case "ready","ready-v2","fn-only":return "Мониторинг Fn подключён. F3/F4/F7: "+s.Detail+" Если не работают, нажмите «Перезапустить службу»."
+  case "ready","ready-v2","fn-only":return "Мониторинг Fn подключён. F3/F4/F7 ещё не подтверждены. "+s.Detail+" Если не работают, нажмите «Перезапустить службу»."
+  case "keys-only":return "F3/F4/F7 настроены. Для Fn необходимо разрешение «Мониторинг ввода» и перезапуск службы."
   case "permission":return "Нет действующего разрешения macOS. Удалите старую запись Hub Keyboard из «Мониторинга ввода», добавьте текущую службу и нажмите «Перезапустить службу»."
   case "unavailable":return "Мониторинг недоступен. Проверьте разрешение и перезапустите службу."
   }
