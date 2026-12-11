@@ -12,13 +12,18 @@ static NSString *hubFnState=@"starting";
 static BOOL hubFnAsked=NO;
 static BOOL hubFKeysReady=NO;
 static uint64_t hubFKeysChecked=0;
+static BOOL hubHIDBusy=NO;
+static BOOL hubHIDWant=NO;
+static BOOL hubListening=NO;
+static dispatch_queue_t hubHIDQueue;
+static NSString *hubHIDDetail=@"";
 
 static uint64_t hubFnNow(void) {
     return (uint64_t)(NSProcessInfo.processInfo.systemUptime*1000.0);
 }
 static void hubFnStatus(NSString *state) {
     hubFnState=state;
-    NSDictionary *status=@{@"state":state,@"at":@((long long)NSDate.date.timeIntervalSince1970)};
+    NSDictionary *status=@{@"state":state,@"at":@((long long)NSDate.date.timeIntervalSince1970),@"version":@3,@"fn":@(hubListening),@"keys":@(hubFKeysReady),@"detail":hubHIDDetail ?: @""};
     NSData *data=[NSJSONSerialization dataWithJSONObject:status options:0 error:NULL];
     [data writeToFile:[hubFnBase stringByAppendingPathComponent:@"fn-status.json"] options:NSDataWritingAtomic error:NULL];
 }
@@ -32,17 +37,17 @@ static NSRunningApplication *hubFnTarget(void) {
 }
 static void hubOpenShortcut(CGKeyCode key){
     if([NSFileManager.defaultManager fileExistsAtPath:[hubFnBase stringByAppendingPathComponent:@"fn-disabled"]])return;
-    if(key==79){ // F18 -> Cinema
+    if(key==79||key==99){ // F18 or F3 -> Cinema
         NSString *request=[hubFnBase stringByAppendingPathComponent:@"open-cinema"];
         NSString *stamp=[NSString stringWithFormat:@"%lld",(long long)NSDate.date.timeIntervalSince1970];
         if(![stamp writeToFile:request atomically:YES encoding:NSUTF8StringEncoding error:NULL])return;
         [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:@"/Applications/Family Hub.app"]];
-    }else if(key==80){ // F19 -> Telegram
+    }else if(key==80||key==118){ // F19 or F4 -> Telegram
         NSURL *url=[NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:@"ru.keepcoder.Telegram"];
         if(!url)url=[NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:@"org.telegram.desktop"];
         if(url)[NSWorkspace.sharedWorkspace openURL:url];
         else [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"https://web.telegram.org/"]];
-    }else if(key==90){ // F20 -> YouTube
+    }else if(key==90||key==98){ // F20 or F7 -> YouTube
         @try {
             NSTask *task=[NSTask new];task.launchPath=@"/usr/bin/open";task.arguments=@[@"-a",@"Safari",@"https://www.youtube.com/"];[task launch];
         }@catch(NSException *e){}
@@ -58,10 +63,10 @@ static CGEventRef hubFnEvent(CGEventTapProxy proxy,CGEventType type,CGEventRef e
         // Listen only: ordinary modifiers, Caps Lock and Fn combinations are untouched.
         if(type!=kCGEventFlagsChanged){
             hubFnOtherInput(&hubFnGesture);
-            if(type==kCGEventKeyDown&&hubFKeysReady){
+            if(type==kCGEventKeyDown){
                 CGKeyCode code=(CGKeyCode)CGEventGetIntegerValueField(event,kCGKeyboardEventKeycode);
                 CGEventFlags mods=CGEventGetFlags(event)&(kCGEventFlagMaskCommand|kCGEventFlagMaskControl|kCGEventFlagMaskAlternate|kCGEventFlagMaskShift|kCGEventFlagMaskSecondaryFn);
-                if((code==79||code==80||code==90)&&!mods&&!hubFnGesture.down&&!CGEventGetIntegerValueField(event,kCGKeyboardEventAutorepeat))
+                if(((hubFKeysReady&&(code==79||code==80||code==90))||code==99||code==118||code==98)&&!mods&&!hubFnGesture.down&&!CGEventGetIntegerValueField(event,kCGKeyboardEventAutorepeat))
                     dispatch_async(dispatch_get_main_queue(),^{hubOpenShortcut(code);});
             }
             return event;
@@ -89,21 +94,39 @@ static void hubFnDetach(void) {
     if(hubFnSource){CFRunLoopRemoveSource(CFRunLoopGetMain(),hubFnSource,kCFRunLoopCommonModes);CFRelease(hubFnSource);hubFnSource=NULL;}
     if(hubFnTap){CFMachPortInvalidate(hubFnTap);CFRelease(hubFnTap);hubFnTap=NULL;}
 }
+// The HID subprocess never runs on the event-tap run loop. Fn remains
+// responsive even if hidutil hangs, errors, or finds no matching keyboard.
+static void hubHIDSchedule(BOOL enable){
+    hubHIDWant=enable;
+    if(hubHIDBusy)return;
+    hubHIDBusy=YES;
+    dispatch_async(hubHIDQueue,^{
+        BOOL ok=hubHIDSet(enable);
+        if(enable&&!ok)hubHIDSet(NO);
+        NSString *detail=[hubHIDLastError copy];
+        dispatch_async(dispatch_get_main_queue(),^{
+            hubHIDBusy=NO;hubFKeysChecked=hubFnNow();
+            hubFKeysReady=enable&&ok&&hubHIDWant&&hubListening;
+            hubHIDDetail=ok?@"":(detail ?: @"Не удалось проверить переназначение");
+            if(hubHIDWant!=enable)hubHIDSchedule(hubHIDWant);
+            if(hubListening)hubFnStatus(hubFKeysReady?@"ready-v3":@"fn-only");
+        });
+    });
+}
 static void hubFnPoll(void) {
-    if([NSFileManager.defaultManager fileExistsAtPath:[hubFnBase stringByAppendingPathComponent:@"fn-disabled"]]){hubFnDetach();if(hubFKeysReady)hubHIDSet(NO);hubFKeysReady=NO;hubFnStatus(@"disabled");return;}
+    BOOL disabled=[NSFileManager.defaultManager fileExistsAtPath:[hubFnBase stringByAppendingPathComponent:@"fn-disabled"]];
     NSString *request=[hubFnBase stringByAppendingPathComponent:@"fn-request-permission"];
     BOOL askedByUser=[NSFileManager.defaultManager fileExistsAtPath:request];
     if(askedByUser)[NSFileManager.defaultManager removeItemAtPath:request error:NULL];
-    BOOL allowed=CGPreflightListenEventAccess();
-    if(!allowed){
-        hubFnDetach();
-        if(hubFKeysReady||hubFKeysChecked==0)hubHIDSet(NO);
-        hubFKeysReady=NO;hubFKeysChecked=hubFnNow();
-        hubFnStatus(@"permission");
-        if(askedByUser&&!hubFnAsked){hubFnAsked=YES;CGRequestListenEventAccess();}
-        return;
+    if(disabled){
+        hubFnDetach();hubListening=NO;hubFKeysReady=NO;
+        if(hubHIDWant||hubFKeysChecked==0)hubHIDSchedule(NO);
+        hubFnStatus(@"disabled");return;
     }
-    hubFnAsked=NO;
+    BOOL allowed=CGPreflightListenEventAccess();
+    // Try the same listen-only session tap as the working 1.2.20 helper.
+    // The creation result is authoritative; a stale preflight result must not
+    // prevent an otherwise permitted tap from being created.
     if(!hubFnTap){
         CGEventMask mask=CGEventMaskBit(kCGEventFlagsChanged)|CGEventMaskBit(kCGEventKeyDown)|
             CGEventMaskBit(kCGEventLeftMouseDown)|CGEventMaskBit(kCGEventRightMouseDown)|CGEventMaskBit(kCGEventOtherMouseDown);
@@ -115,11 +138,17 @@ static void hubFnPoll(void) {
         }
     }
     if(hubFnTap&&!CGEventTapIsEnabled(hubFnTap)){hubFnReset(&hubFnGesture);CGEventTapEnable(hubFnTap,true);}
-    BOOL listening=hubFnTap&&CGEventTapIsEnabled(hubFnTap);
-    if(listening&&(hubFKeysChecked==0||hubFnNow()-hubFKeysChecked>=20000)){
-        hubFKeysReady=hubHIDSet(YES);if(!hubFKeysReady)hubHIDSet(NO);hubFKeysChecked=hubFnNow();
-    }else if(!listening&&hubFKeysReady){hubHIDSet(NO);hubFKeysReady=NO;}
-    hubFnStatus(listening?(hubFKeysReady?@"ready-v2":@"fn-only"):@"unavailable");
+    hubListening=hubFnTap&&CGEventTapIsEnabled(hubFnTap);
+    if(!hubListening){
+        hubFKeysReady=NO;
+        if(hubHIDWant||hubFKeysChecked==0)hubHIDSchedule(NO);
+        hubFnStatus(allowed?@"unavailable":@"permission");
+        if(askedByUser&&!allowed&&!hubFnAsked){hubFnAsked=YES;CGRequestListenEventAccess();}
+        return;
+    }
+    hubFnAsked=NO;
+    if(!hubHIDBusy&&(!hubHIDWant||hubFKeysChecked==0||hubFnNow()-hubFKeysChecked>=20000))hubHIDSchedule(YES);
+    hubFnStatus(hubFKeysReady?@"ready-v3":@"fn-only");
 }
 static int hubFnAgent(void) {
     // Separate, persistent user-level helper; no Dock icon, no key logs.
@@ -131,10 +160,11 @@ static int hubFnAgent(void) {
     if(fd<0)return 1;
     fcntl(fd,F_SETFD,FD_CLOEXEC);
     if(flock(fd,LOCK_EX|LOCK_NB)!=0){close(fd);return 0;}
+    hubHIDQueue=dispatch_queue_create("local.familyhub.hid",DISPATCH_QUEUE_SERIAL);
     hubFnPoll();
     [NSTimer scheduledTimerWithTimeInterval:5.0 repeats:YES block:^(NSTimer *timer){hubFnPoll();}];
     [app run];
-    hubFnDetach();hubHIDSet(NO);close(fd);
+    hubFnDetach();close(fd);
     return 0;
 }
 #endif
