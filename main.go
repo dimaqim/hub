@@ -32,7 +32,7 @@ import (
 
 //go:embed index.html
 var page []byte
-var buildVersion = "1.2.20"
+var buildVersion = "1.2.21"
 var nativeLauncherB64 string // populated only by the signed release build
 var home, base, library, legacyLibrary string
 var httpClient = &http.Client{Timeout: 10 * time.Minute}
@@ -1020,6 +1020,10 @@ func serve() (string, func(), error) {
 			entries,truncated,e:=usbEntries(v)
 			if e!=nil{result(w,e);return}
 			jsonOut(w,map[string]any{"ok":true,"entries":entries,"truncated":truncated})
+			return
+		}
+		if route == "api/cinema-request" && r.Method == "GET" {
+			jsonOut(w,map[string]any{"open":consumeCinemaRequest()})
 			return
 		}
 		if route == "api/desktop" && r.Method == "GET" {
