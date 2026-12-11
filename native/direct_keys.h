@@ -33,7 +33,7 @@ static NSArray *hubDirectMerge(NSArray *current,BOOL enable){
 }
 // Apple's TN2450 API. Resolve symbols at runtime so an unavailable API
 // produces a diagnostic instead of a launch-time failure on Monterey.
-typedef CFTypeRef (*HubHIDCreate)(void);
+typedef CFTypeRef (*HubHIDCreate)(CFAllocatorRef);
 typedef CFArrayRef (*HubHIDServices)(CFTypeRef);
 typedef Boolean (*HubHIDConforms)(CFTypeRef,uint32_t,uint32_t);
 typedef CFTypeRef (*HubHIDCopyProperty)(CFTypeRef,CFStringRef);
@@ -52,7 +52,7 @@ static int hubDirectKeys(BOOL enable){
    HubHIDCopyProperty get=(HubHIDCopyProperty)dlsym(lib,"IOHIDServiceClientCopyProperty");
    HubHIDSetProperty set=(HubHIDSetProperty)dlsym(lib,"IOHIDServiceClientSetProperty");
    if(create&&services&&conforms&&get&&set){
-    CFTypeRef client=create();
+    CFTypeRef client=create(kCFAllocatorDefault);
     CFArrayRef all=client?services(client):NULL;
     if(all){
      for(CFIndex i=0;i<CFArrayGetCount(all);i++){
