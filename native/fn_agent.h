@@ -48,7 +48,7 @@ static CGEventRef hubFnEvent(CGEventTapProxy proxy,CGEventType type,CGEventRef e
             // Revalidate the frontmost app on the main queue.
             dispatch_async(dispatch_get_main_queue(),^{
                 NSRunningApplication *front=hubFnTarget();
-                if(front&&front.processIdentifier==pid)[front terminate];
+                if(front&&front.processIdentifier==pid&&![NSFileManager.defaultManager fileExistsAtPath:[hubFnBase stringByAppendingPathComponent:@"fn-disabled"]])[front terminate];
             });
         }
         return event;
@@ -60,6 +60,7 @@ static void hubFnDetach(void) {
     if(hubFnTap){CFMachPortInvalidate(hubFnTap);CFRelease(hubFnTap);hubFnTap=NULL;}
 }
 static void hubFnPoll(void) {
+    if([NSFileManager.defaultManager fileExistsAtPath:[hubFnBase stringByAppendingPathComponent:@"fn-disabled"]]){hubFnDetach();hubFnStatus(@"disabled");return;}
     NSString *request=[hubFnBase stringByAppendingPathComponent:@"fn-request-permission"];
     BOOL askedByUser=[NSFileManager.defaultManager fileExistsAtPath:request];
     if(askedByUser)[NSFileManager.defaultManager removeItemAtPath:request error:NULL];
