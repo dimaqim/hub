@@ -1,6 +1,7 @@
 #ifndef HUB_FN_REMAP_H
 #define HUB_FN_REMAP_H
 #import <Foundation/Foundation.h>
+#import <dispatch/dispatch.h>
 #include <stdlib.h>
 #include <errno.h>
 static NSString *hubHIDLastError=@"";
