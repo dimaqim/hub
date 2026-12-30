@@ -32,7 +32,7 @@ import (
 
 //go:embed index.html
 var page []byte
-var buildVersion = "1.2.24"
+var buildVersion = "1.2.25"
 var nativeLauncherB64 string // populated only by the signed release build
 var home, base, library, legacyLibrary string
 var httpClient = &http.Client{Timeout: 10 * time.Minute}
@@ -45,6 +45,7 @@ type Settings struct {
 	Token    string `json:"token,omitempty"`
 	Interval int    `json:"interval"`
 	Auto     bool   `json:"auto"`
+	AutoConfigured bool `json:"autoConfigured,omitempty"`
 }
 type Delivery struct {
 	Path     string `json:"path"`
@@ -319,9 +320,7 @@ func setup(s Settings, clientID, clientSecret string) error {
 	if e = os.Rename(tempConf, conf()); e != nil {
 		return e
 	}
-	old := config()
-	old.Folder = id
-	if e = write("settings.json", old); e != nil {
+	if e = updateSettings(func(old *Settings) { old.Folder = id }); e != nil {
 		return e
 	}
 	stat(Status{State: "idle", Message: "Google Drive подключён. Можно скачать фильмы."})
@@ -429,6 +428,10 @@ func worker() error {
 		return nil
 	}
 	defer u()
+	return workerLocked()
+}
+func workerLocked() error {
+	var e error
 	stat(Status{State:"checking",Message:"Проверяем новые фильмы…"})
 	migrationWarning := ""
 	if e = migrateLegacyLibrary(); e != nil {
@@ -534,36 +537,6 @@ func appPath() string {
 }
 func agentPath() string {
 	return filepath.Join(home, "Library", "LaunchAgents", "local.familyhub.worker.plist")
-}
-func autoSetup(on bool) error {
-	if runtime.GOOS != "darwin" {
-		return errors.New("Только для macOS")
-	}
-	path := agentPath()
-	domain := fmt.Sprintf("gui/%d", os.Getuid())
-	exec.Command("/bin/launchctl", "bootout", domain, path).Run()
-	if !on {
-		os.Remove(path)
-		s := config()
-		s.Auto = false
-		return write("settings.json", s)
-	}
-	app := appPath()
-	exe := filepath.Join(app, "Contents", "MacOS", "familyhub-engine")
-	if !fileExists(exe) || !strings.HasPrefix(app, "/Applications/") && !strings.HasPrefix(app, filepath.Join(home, "Applications")+"/") {
-		return errors.New("Сначала перенесите Family Hub.app в папку Программы")
-	}
-	os.MkdirAll(filepath.Dir(path), 0755)
-	pl := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>local.familyhub.worker</string><key>ProgramArguments</key><array><string>%s</string><string>worker</string></array><key>RunAtLoad</key><true/><key>StartInterval</key><integer>300</integer><key>StandardErrorPath</key><string>%s</string><key>StandardOutPath</key><string>%s</string></dict></plist>`, xmlEsc(exe), xmlEsc(filepath.Join(base, "worker.log")), xmlEsc(filepath.Join(base, "worker.log")))
-	if e := os.WriteFile(path, []byte(pl), 0600); e != nil {
-		return e
-	}
-	if b, e := exec.Command("/bin/launchctl", "bootstrap", domain, path).CombinedOutput(); e != nil {
-		return fmt.Errorf("Не удалось включить службу: %s", strings.TrimSpace(string(b)))
-	}
-	s := config()
-	s.Auto = true
-	return write("settings.json", s)
 }
 func launchDetached(args ...string) error {
 	exe, _ := os.Executable()
@@ -904,7 +877,7 @@ func serve() (string, func(), error) {
 		if route == "api/state" && r.Method == "GET" {
 			s := config()
 			s.Token = ""
-			jsonOut(w, map[string]any{"settings": s, "connected": fileExists(conf()), "status": statusNow(), "movies": movies(), "folders": libraryFolders(), "free": space(), "iina": iinaBundle() != "", "rustdesk": appInstalled("RustDesk"), "telegram": appInstalled("Telegram") || appInstalled("Telegram Desktop"), "agent": fileExists(agentPath()), "updateStatus": updateStatusText(), "updateFast": fastUpdateMode(), "signingStatus": stableSigningStatus(), "fnStatus": fnKeyboardStatus(), "directKeysStatus": directKeysStatus(), "fnEnabled": !fileExists(fnDisabled())})
+			jsonOut(w, map[string]any{"settings": s, "connected": fileExists(conf()), "status": statusNow(), "movies": movies(), "folders": libraryFolders(), "free": space(), "iina": iinaBundle() != "", "rustdesk": appInstalled("RustDesk"), "telegram": appInstalled("Telegram") || appInstalled("Telegram Desktop"), "agent": s.Auto && fileExists(agentPath()), "autoDownloadStatus": autoDownloadStatus(), "updateStatus": updateStatusText(), "updateFast": fastUpdateMode(), "signingStatus": stableSigningStatus(), "fnStatus": fnKeyboardStatus(), "directKeysStatus": directKeysStatus(), "fnEnabled": !fileExists(fnDisabled())})
 			return
 		}
 		if route == "api/usb-volumes" && r.Method == "GET" {
@@ -1099,7 +1072,6 @@ func serve() (string, func(), error) {
 		case "download":
 			result(w, requestDownload())
 		case "settings":
-			s := config()
 			if data.Chat != "" && !regexp.MustCompile(`^-?[0-9]+$`).MatchString(data.Chat) {
 				result(w, errors.New("Некорректный chat ID"))
 				return
@@ -1108,11 +1080,12 @@ func serve() (string, func(), error) {
 				result(w, errors.New("Некорректный токен бота"))
 				return
 			}
-			s.Chat = data.Chat
-			if data.Token != "" {
-				s.Token = data.Token
-			}
-			result(w, write("settings.json", s))
+			result(w, updateSettings(func(s *Settings) {
+				s.Chat = data.Chat
+				if data.Token != "" {
+					s.Token = data.Token
+				}
+			}))
 		case "test":
 			result(w, notify(config(), "Hub: тест уведомлений. Всё подключено."))
 		case "auto":
@@ -1267,6 +1240,9 @@ func main() {
 		case "direct-keys":
 			_ = applyDirectKeys()
 			return
+		case "worker-auto":
+			runAutomaticDownload()
+			return
 		case "worker", "worker-manual":
 			if args[0]=="worker-manual" { manualWorker=true }
 			runWorker()
@@ -1289,6 +1265,7 @@ func main() {
 				os.WriteFile(args[1], []byte(u), 0600)
 				go func(){_ = recoverPlaybackCheckpoint(); migrateAtStartup()}()
 				go ensureQuietUpdater()
+				go configureAutoDownloads()
 				go configureFnKeyboardAtStartup()
 				go configureDirectKeys()
 				select {}
