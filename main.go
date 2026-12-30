@@ -32,7 +32,7 @@ import (
 
 //go:embed index.html
 var page []byte
-var buildVersion = "1.2.23"
+var buildVersion = "1.2.24"
 var nativeLauncherB64 string // populated only by the signed release build
 var home, base, library, legacyLibrary string
 var httpClient = &http.Client{Timeout: 10 * time.Minute}
@@ -69,6 +69,12 @@ type RemoteFile struct {
 	Hashes map[string]string
 }
 type Status struct {
+	Items     []DownloadItem `json:"items,omitempty"`
+	Bytes     int64          `json:"bytes,omitempty"`
+	Size      int64          `json:"size,omitempty"`
+	Speed     float64        `json:"speed,omitempty"`
+	Remaining int64          `json:"remaining,omitempty"`
+
 	State   string `json:"state"`
 	Message string `json:"message"`
 	File    string `json:"file"`
@@ -471,116 +477,7 @@ func worker() error {
 			}
 		}
 	}
-	failed := 0
-	completed := 0
-	firstFailure := ""
-	noteFailure := func(message string){ failed++; if firstFailure=="" {firstFailure=message} }
-	for i, f := range todo {
-		rel, er := localMediaRel(f.Path)
-		if er != nil || counts[rel] > 1 {
-			noteFailure("Совпадающие или недопустимые имена: "+f.Path)
-			continue
-		}
-		target, e := safePath(rel)
-		if e != nil {
-			failed++
-			continue
-		}
-		h := hashOf(f)
-		if h == "" {
-			noteFailure("Google Drive не предоставил MD5 для "+f.Path)
-			continue
-		}
-		if fileExists(target) {
-			fi, _ := os.Stat(target)
-			if fi == nil || fi.Size() != f.Size {
-				noteFailure("Локальный файл с таким именем имеет другой размер: "+f.Path)
-				continue
-			}
-			got, e := digest(target)
-			if e != nil || got != h {
-				noteFailure("Локальный файл отличается от Google Drive: "+f.Path)
-				continue
-			}
-		} else {
-			if space() < uint64(f.Size)+500*1024*1024 {
-				return errors.New("Недостаточно места для: " + f.Path)
-			}
-			if e = os.MkdirAll(filepath.Dir(target), 0755); e != nil {
-				failed++
-				continue
-			}
-			tmp, e := os.CreateTemp(filepath.Dir(target), ".familyhub-part-")
-			if e != nil {
-				failed++
-				continue
-			}
-			name := tmp.Name()
-			tmp.Close()
-			os.Remove(name)
-			stat(Status{State: "downloading", Message: "Скачиваем фильмы", File: f.Path, Current: i + 1, Total: len(todo), Percent: 0})
-			c := cmd(ctx, "copyto", "family:"+f.Path, name, "--checksum", "--inplace", "--transfers", "1", "--checkers", "2", "--retries", "3", "--low-level-retries", "5", "--multi-thread-streams", "0", "--contimeout", "15s", "--timeout", "60s")
-			var copyErr bytes.Buffer
-			c.Stderr=&copyErr
-			if e = c.Start(); e != nil {
-				os.Remove(name)
-				noteFailure("Не удалось запустить загрузку: "+f.Path)
-				continue
-			}
-			done := make(chan error, 1)
-			go func() { done <- c.Wait() }()
-			t := time.NewTicker(2 * time.Second)
-			run := true
-			for run {
-				select {
-				case e = <-done:
-					run = false
-				case <-t.C:
-					if fi, er := os.Stat(name); er == nil && f.Size > 0 {
-						pct := int(fi.Size() * 100 / f.Size)
-						if pct > 99 {
-							pct = 99
-						}
-						stat(Status{State: "downloading", Message: "Скачиваем фильмы", File: f.Path, Current: i + 1, Total: len(todo), Percent: pct})
-					}
-				}
-			}
-			t.Stop()
-			if e != nil {
-				os.Remove(name)
-				noteFailure(driveFailure("Не удалось скачать "+f.Path,copyErr.String()).Error())
-				continue
-			}
-			fi, er := os.Stat(name)
-			if er != nil || fi.Size() != f.Size {
-				os.Remove(name)
-				failed++
-				continue
-			}
-			got, er := digest(name)
-			if er != nil || got != h {
-				os.Remove(name)
-				failed++
-				continue
-			}
-			if _, er = os.Lstat(target); !os.IsNotExist(er) {
-				os.Remove(name)
-				failed++
-				continue
-			}
-			if e = os.Link(name, target); e != nil {
-				os.Remove(name)
-				failed++
-				continue
-			}
-			os.Remove(name)
-		}
-		ledger[keyOf(f)] = Delivery{Path: f.Path, ID: f.ID, Hash: h, Size: f.Size, At: time.Now().Format(time.RFC3339)}
-		if e = write("deliveries.json", ledger); e != nil {
-			return e
-		}
-		completed++
-	}
+	completed, failed, firstFailure, items := downloadQueue(ctx, todo, counts, ledger)
 	msg := fmt.Sprintf("Новых файлов: %d. Скачано: %d.", len(todo), completed)
 	state := "idle"
 	if failed > 0 {
@@ -588,7 +485,7 @@ func worker() error {
 		msg += fmt.Sprintf(" Не удалось обработать: %d. %s", failed,firstFailure)
 		if firstFailure=="" {msg+=" Проверьте место на диске и права доступа."}
 	}
-	stat(Status{State: state, Message: msg+migrationWarning,Current:completed,Total:len(todo),Percent:100})
+	stat(Status{State: state, Message: msg+migrationWarning,Current:completed,Total:len(todo),Percent:100,Items:items})
 	// Notification failures must not delay the scan or each file download.
 	flush(ledger,s)
 	return nil
@@ -617,7 +514,7 @@ func requestDownload() error {
 		// An active transfer already serves this request. A startup migration
 		// or post-download notification may hold the lock without doing a scan;
 		// queue a manual worker rather than silently dropping the click.
-		if status.State=="checking" || status.State=="downloading" || status.State=="setup" {return nil}
+		if status.State=="checking" || status.State=="downloading" || status.State=="verifying" || status.State=="setup" {return nil}
 	}
 	if status.State=="queued" && time.Now().Unix()-status.Updated<15 {return nil}
 	stat(Status{State:"queued",Message:"Запускаем проверку Google Drive…"})
@@ -959,11 +856,17 @@ func statusNow() Status {
 	if s.State == "queued" && time.Now().Unix()-s.Updated>15 {
 		if u,e:=lock("worker",true);e==nil {u();s.State="error";s.Message="Не удалось запустить проверку. Нажмите «Скачать фильмы» ещё раз."}
 	}
-	if s.State == "downloading" || s.State == "checking" || s.State == "setup" {
+	if s.State == "downloading" || s.State == "verifying" || s.State == "checking" || s.State == "setup" {
 		if u, e := lock("worker", true); e == nil {
 			u()
 			s.State = "error"
 			s.Message = "Предыдущая задача остановилась. Нажмите «Скачать фильмы»."
+			for i := range s.Items {
+				if s.Items[i].State != "done" && s.Items[i].State != "error" {
+					s.Items[i].State = "error"
+					s.Items[i].Message = "Загрузка прервана. Нажмите «Скачать фильмы»."
+				}
+			}
 		}
 	}
 	return s
